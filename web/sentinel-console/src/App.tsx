@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Fingerprint,
@@ -38,6 +38,8 @@ import {
 } from "./engines/policyEngine";
 import { TRANSLATIONS, type Locale } from "./i18n/translations";
 
+import type { PerimeterCameraPreset } from "./components/ZeroTrustPerimeter3D";
+
 const ZeroTrustPerimeter3D = lazy(() => import("./components/ZeroTrustPerimeter3D"));
 const McpPinningTab = lazy(() => import("./components/McpPinningTab"));
 const ApprovalsAuditTab = lazy(() => import("./components/ApprovalsAuditTab"));
@@ -52,6 +54,10 @@ export default function App() {
   const t = TRANSLATIONS[locale];
 
   const [tab, setTab] = useState<TabKey>("REDTEAM");
+  const [cameraPreset, setCameraPreset] = useState<PerimeterCameraPreset>("ISO");
+  const [stagePaused, setStagePaused] = useState(false);
+  const [cameraResetTick, setCameraResetTick] = useState(0);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState(ATTACK_PRESETS[0].id);
   const [payloadText, setPayloadText] = useState(ATTACK_PRESETS[0].payload);
   const [sourceTag, setSourceTag] = useState(ATTACK_PRESETS[0].source);
@@ -291,6 +297,43 @@ export default function App() {
     setBannerOverride(null);
   };
 
+  useEffect(() => {
+    const TAB_ORDER: readonly TabKey[] = ["REDTEAM", "MCP_PIN", "APPROVALS", "CANARY", "POLICY"];
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key >= "1" && e.key <= "5") {
+        const nextTab = TAB_ORDER[Number(e.key) - 1];
+        if (nextTab) setTab(nextTab);
+      } else if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        setStagePaused((p) => !p);
+      } else if (e.key === "r" || e.key === "R") {
+        setCameraPreset("ISO");
+        setCameraResetTick((c) => c + 1);
+      } else if (e.key === "l" || e.key === "L") {
+        setLocale((prev) => (prev === "en" ? "vi" : "en"));
+        setBannerOverride(null);
+      } else if (e.key === "?") {
+        setShowShortcuts((s) => !s);
+      } else if (e.key === "Escape") {
+        setShowShortcuts(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const tabItems: readonly [TabKey, string][] = [
     ["REDTEAM", t.tabs.redteam],
     ["MCP_PIN", t.tabs.mcpPin],
@@ -360,9 +403,23 @@ export default function App() {
             <button
               type="button"
               onClick={handleReset}
-              className="inline-flex items-center gap-1 border border-white/15 bg-white/5 px-2.5 py-1 text-slate-200 hover:border-cyan-400/60"
+              className="inline-flex items-center gap-1 border border-white/15 bg-white/5 px-2.5 py-1 text-slate-200 studio-transition hover:border-cyan-400/60"
             >
               <RotateCcw className="h-3 w-3" /> {t.resetBtn}
+            </button>
+            <button
+              type="button"
+              data-testid="shortcuts-toggle-btn"
+              onClick={() => setShowShortcuts((s) => !s)}
+              aria-expanded={showShortcuts}
+              title={t.shortcuts.legendLabel}
+              className={`border px-2 py-1 studio-transition ${
+                showShortcuts
+                  ? "border-cyan-400 bg-cyan-500/20 text-cyan-200"
+                  : "border-white/15 bg-white/5 text-slate-300 hover:border-cyan-400/60 hover:text-cyan-200"
+              }`}
+            >
+              ?
             </button>
           </div>
         </div>
@@ -453,11 +510,16 @@ export default function App() {
                     riskScore={report.riskScore}
                     rugPullActive={rugPullActive}
                     labels={t.perimeter}
+                    cameraPreset={cameraPreset}
+                    onSelectCameraPreset={setCameraPreset}
+                    paused={stagePaused}
+                    cameraResetTick={cameraResetTick}
+                    onTogglePause={() => setStagePaused((p) => !p)}
                   />
                 </Suspense>
 
                 {/* Nonce-Tagged Context Boundary Output */}
-                <div className="border border-white/10 bg-[#0B0F14] p-4">
+                <div className="cv-auto border border-white/10 bg-[#0B0F14] p-4">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
                     <span className="font-semibold text-cyan-300">
                       {t.redteam.envelopeTitle} (NONCE: {report.boundaryNonce})
@@ -629,6 +691,47 @@ export default function App() {
           </Suspense>
         )}
       </main>
+
+      {showShortcuts && (
+        <aside
+          data-testid="shortcut-legend-pill"
+          aria-label={t.shortcuts.title}
+          className="fixed bottom-4 right-4 z-50 w-[min(320px,calc(100vw-2rem))] border border-cyan-400/35 bg-[#06080B]/92 p-3 font-mono text-[11px] text-slate-200 shadow-2xl backdrop-blur-md studio-transition"
+        >
+          <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-1.5">
+            <span className="text-[10px] font-bold tracking-wider text-cyan-300">{t.shortcuts.title}</span>
+            <button
+              type="button"
+              onClick={() => setShowShortcuts(false)}
+              className="border border-white/15 px-1.5 py-0.5 text-[9px] text-slate-400 hover:border-cyan-400/50 hover:text-white"
+            >
+              {t.shortcuts.closeBtn}
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">{t.shortcuts.tabsLabel}</span>
+              <kbd className="border border-white/15 bg-white/5 px-1.5 py-0.5 text-cyan-300">1-5</kbd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">{t.shortcuts.playPauseLabel}</span>
+              <kbd className="border border-white/15 bg-white/5 px-1.5 py-0.5 text-cyan-300">Space</kbd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">{t.shortcuts.resetCamLabel}</span>
+              <kbd className="border border-white/15 bg-white/5 px-1.5 py-0.5 text-cyan-300">R</kbd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">{t.shortcuts.langLabel}</span>
+              <kbd className="border border-white/15 bg-white/5 px-1.5 py-0.5 text-cyan-300">L</kbd>
+            </div>
+            <div className="col-span-2 flex items-center justify-between gap-2 border-t border-white/10 pt-1.5">
+              <span className="text-slate-400">{t.shortcuts.legendLabel}</span>
+              <kbd className="border border-white/15 bg-white/5 px-1.5 py-0.5 text-cyan-300">?</kbd>
+            </div>
+          </div>
+        </aside>
+      )}
     </div>
   );
 }

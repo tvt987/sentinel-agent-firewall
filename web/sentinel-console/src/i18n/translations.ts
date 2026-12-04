@@ -136,6 +136,15 @@ export interface TranslationCatalog {
     passBadge: string;
     failBadge: string;
   };
+  shortcuts: {
+    title: string;
+    tabsLabel: string;
+    playPauseLabel: string;
+    resetCamLabel: string;
+    langLabel: string;
+    legendLabel: string;
+    closeBtn: string;
+  };
 }
 
 export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
@@ -281,6 +290,15 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
       passBadge: "PASS",
       failBadge: "DENY",
     },
+    shortcuts: {
+      title: "STUDIO KEYBOARD SHORTCUTS",
+      tabsLabel: "Switch Tabs",
+      playPauseLabel: "Play / Pause 3D",
+      resetCamLabel: "Reset Camera",
+      langLabel: "Toggle EN / VI",
+      legendLabel: "Shortcut Legend",
+      closeBtn: "ESC",
+    },
   },
   vi: {
     appTitle: "SENTINEL v3.0 // TƯỜNG LỬA OWASP AI AGENT",
@@ -423,6 +441,15 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
       remainingBudgetLabel: "NGÂN SÁCH CÒN LẠI",
       passBadge: "ĐẠT",
       failBadge: "TỪ CHỐI",
+    },
+    shortcuts: {
+      title: "PHÍM TẮT STUDIO PRO",
+      tabsLabel: "Chuyển Tab",
+      playPauseLabel: "Chạy / Dừng 3D",
+      resetCamLabel: "Đặt lại Camera",
+      langLabel: "Đổi EN / VI",
+      legendLabel: "Bảng phím tắt",
+      closeBtn: "ESC",
     },
   },
 };

@@ -12,6 +12,8 @@ export default defineConfig({
         manualChunks: {
           react: ["react", "react-dom", "react-dom/client"],
           three: ["three"],
+          icons: ["lucide-react"],
+          "policy-canary-engines": ["./src/engines/canaryEngine.ts", "./src/engines/policyEngine.ts"],
         },
       },
     },
