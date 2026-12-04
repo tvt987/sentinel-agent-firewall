@@ -283,7 +283,7 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
     },
   },
   vi: {
-    appTitle: "SENTINEL v3.0 // TƯỜNG LỬA RUNTIME OWASP CHO AI AGENT",
+    appTitle: "SENTINEL v3.0 // TƯỜNG LỬA OWASP AI AGENT",
     appBadge: "LLM01-10 + ASI01-10 + EU AI ACT",
     appSubtitle:
       "Lá chắn 5 lớp chống Injection | Ghim SHA-256 MCP | Bẫy Canary Honey-Token | Tuân thủ EU AI Act Điều 15 | Policy DSL Zero-Trust",

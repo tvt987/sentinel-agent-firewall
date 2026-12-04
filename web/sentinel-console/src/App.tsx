@@ -320,7 +320,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 font-mono text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] xl:shrink-0">
             <span
               className={`inline-flex items-center gap-1.5 border px-2 py-1 ${
                 rugPullActive
