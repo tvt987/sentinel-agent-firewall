@@ -302,7 +302,7 @@ export default function App() {
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#06080B] text-[#E8ECEF] tactical-grid">
       <header className="sticky top-0 z-30 border-b border-cyan-500/20 bg-[#06080B]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6 xl:flex-nowrap">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center border border-cyan-400/60 bg-cyan-500/10 font-mono text-xs font-bold text-cyan-300">
               SN
@@ -312,7 +312,7 @@ export default function App() {
                 <h1 className="truncate text-sm font-extrabold uppercase tracking-wider text-white sm:text-base">
                   {t.appTitle}
                 </h1>
-                <span className="hidden border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] text-rose-300 sm:inline">
+                <span className="hidden border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] text-rose-300 2xl:inline">
                   {t.appBadge}
                 </span>
               </div>
@@ -320,7 +320,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 font-mono text-[11px]">
             <span
               className={`inline-flex items-center gap-1.5 border px-2 py-1 ${
                 rugPullActive

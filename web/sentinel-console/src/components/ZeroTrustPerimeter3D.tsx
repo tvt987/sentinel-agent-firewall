@@ -236,11 +236,11 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
           {labels.verdict}: {decision} ({riskScore}/100)
         </span>
       </div>
-      <div className="pointer-events-none absolute bottom-2 left-3 right-3 grid grid-cols-5 gap-1 font-mono text-[9px] text-slate-400">
+      <div className="pointer-events-none absolute bottom-2 left-2 right-2 grid grid-cols-5 gap-1 font-mono text-[8px] text-slate-400 sm:left-3 sm:right-3 sm:text-[9px]">
         {labels.layers.map((lbl, idx) => (
           <div
             key={idx}
-            className={`truncate border px-1.5 py-1 text-center ${
+            className={`truncate border px-1 py-1 text-center sm:px-1.5 ${
               decision === "BLOCK" && idx === Math.min(4, interceptLayerIndex)
                 ? "border-rose-500/60 bg-rose-500/20 text-rose-200"
                 : "border-white/10 bg-[#06080B]/85 text-slate-300"

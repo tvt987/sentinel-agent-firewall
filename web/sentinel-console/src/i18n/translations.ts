@@ -294,11 +294,11 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
     resetBtn: "ĐẶT LẠI",
     langLabel: "EN",
     tabs: {
-      redteam: "01 // ĐẤU TRƯỜNG RED-TEAM OWASP",
-      mcpPin: "02 // GHIM SCHEMA MCP (CHỐNG RUG-PULL)",
-      approvals: "03 // PHÊ DUYỆT HITL & SỔ CÁI SIEM",
-      canary: "04 // BẪY CANARY HONEY-TOKEN & TUÂN THỦ EU AI ACT",
-      policy: "05 // POLICY DSL ZERO-TRUST & SANDBOX CÔNG CỤ",
+      redteam: "01 // RED-TEAM OWASP",
+      mcpPin: "02 // GHIM SCHEMA MCP",
+      approvals: "03 // HITL & SỔ CÁI SIEM",
+      canary: "04 // CANARY HONEY-TOKEN & EU AI ACT",
+      policy: "05 // POLICY DSL & SANDBOX CÔNG CỤ",
     },
     kpis: {
       inspectionsLabel: "KIỂM TRA 5 LỚP",
