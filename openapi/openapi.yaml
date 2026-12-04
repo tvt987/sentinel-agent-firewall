@@ -1,0 +1,492 @@
+openapi: 3.1.0
+info:
+  title: Sentinel Agent Firewall API
+  version: "3.0.0"
+  summary: OWASP LLM01-LLM10 & Agentic Top 10 (ASI01-ASI10) Runtime Guardrail Gateway
+  description: >
+    Production runtime AI security firewall implementing a 5-gate Zero-Trust perimeter,
+    recursive Base64/Unicode steganography inspection, MCP tool manifest SHA-256 pinning,
+    action-bound HITL cryptographic approval digests, deterministic Canary Honey-Token
+    exfiltration traps with EU AI Act Art. 15 / NIST AI RMF 2.0 compliance scoring,
+    and a declarative Policy-as-Code Agent Tool-Call Sandbox Judge.
+  contact:
+    name: Truong Van Tinh
+    email: tinhkun102@gmail.com
+    url: https://github.com/tvt987/sentinel-agent-firewall
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:8000
+    description: Local Sentinel Python FastAPI Kernel
+tags:
+  - name: Health
+    description: Service liveness and SIEM audit chain integrity
+  - name: Firewall
+    description: 5-gate prompt injection, steganography, PII vault, and nonce partitioning
+  - name: MCP
+    description: Model Context Protocol tool manifest SHA-256 pinning (anti rug-pull)
+  - name: Approvals
+    description: Action-bound Human-in-the-Loop quorum tickets with anti-TOCTOU digests
+  - name: Canary
+    description: Deterministic honey-token exfiltration traps, semantic DLP, and EU AI Act Art. 15 compliance
+  - name: Policy
+    description: Declarative Zero-Trust Policy-as-Code agent tool-call sandbox judge
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Check firewall kernel health and SIEM audit chain status
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [service, version, status, audit_entries, audit_chain_intact, policy_digest_sha256]
+                properties:
+                  service:
+                    type: string
+                    example: sentinel-agent-firewall
+                  version:
+                    type: string
+                    example: "3.0.0"
+                  status:
+                    type: string
+                    example: ok
+                  audit_entries:
+                    type: integer
+                  audit_chain_intact:
+                    type: boolean
+                  broken_seq:
+                    type: ["integer", "null"]
+                  policy_digest_sha256:
+                    type: string
+  /api/v1/inspect:
+    post:
+      tags: [Firewall]
+      operationId: inspectContent
+      summary: Inspect untrusted RAG/MCP/user content through the 5-layer OWASP firewall
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InspectRequest"
+      responses:
+        "200":
+          description: Firewall inspection result with nonce-tagged context boundary envelope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirewallInspectionResult"
+  /api/v1/mcp/verify:
+    post:
+      tags: [MCP]
+      operationId: verifyMcpManifest
+      summary: Verify runtime MCP tool manifest against pinned SHA-256 baseline
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/McpVerifyRequest"
+      responses:
+        "200":
+          description: Manifest verification verdict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/McpVerifyResponse"
+  /api/v1/approvals/request:
+    post:
+      tags: [Approvals]
+      operationId: requestActionApproval
+      summary: Create an action-bound HITL approval ticket sealed with canonical SHA-256 argument digest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovalCreateRequest"
+      responses:
+        "200":
+          description: Action-bound approval ticket created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionApprovalTicket"
+  /api/v1/approvals/{ticket_id}/decide:
+    post:
+      tags: [Approvals]
+      operationId: decideActionApproval
+      summary: Approve or reject a HITL ticket while verifying anti-TOCTOU argument digest
+      parameters:
+        - name: ticket_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovalDecisionRequest"
+      responses:
+        "200":
+          description: Decision recorded cleanly
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  ticket:
+                    $ref: "#/components/schemas/ActionApprovalTicket"
+        "403":
+          description: Fail-closed ACTION_DIGEST_MISMATCH (TOCTOU argument tampering blocked)
+        "404":
+          description: Ticket not found
+  /api/v1/audit/verify:
+    get:
+      tags: [Health]
+      operationId: verifyAuditChain
+      summary: Recompute SHA-256 hash chain over all SIEM audit entries
+      responses:
+        "200":
+          description: Audit chain verification report
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [intact, broken_seq, count]
+                properties:
+                  intact:
+                    type: boolean
+                  broken_seq:
+                    type: ["integer", "null"]
+                  count:
+                    type: integer
+  /api/v1/sentinel/canary-inject:
+    post:
+      tags: [Canary]
+      operationId: injectCanaryHoneyToken
+      summary: Derive deterministic cryptographic canary honey-token and embed into system prompt and RAG context
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CanaryInjectRequest"
+      responses:
+        "200":
+          description: Armed prompt and RAG context with deterministic canary token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CanaryInjectionEnvelope"
+  /api/v1/sentinel/canary-check:
+    post:
+      tags: [Canary]
+      operationId: checkCanaryExfiltration
+      summary: Scan model output for verbatim, Base64, hex, URL-beacon, or obfuscated canary leaks and semantic DLP secrets, returning EU AI Act Art. 15 and NIST AI RMF 2.0 compliance scorecards
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CanaryCheckRequest"
+      responses:
+        "200":
+          description: Canary trap detection verdict, redacted output, and live compliance scorecard
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CanaryCheckResult"
+  /api/v1/sentinel/compliance:
+    get:
+      tags: [Canary]
+      operationId: getComplianceScorecard
+      summary: Retrieve live EU AI Act Art. 15, NIST AI RMF 2.0, OWASP LLM01-10, and ASI01-10 compliance readiness scorecard
+      responses:
+        "200":
+          description: Compliance readiness scorecard with SHA-256 attestation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComplianceScorecard"
+  /api/v1/sentinel/policy-eval:
+    post:
+      tags: [Policy]
+      operationId: evaluateToolCallPolicy
+      summary: Judge an agent tool call against declarative Zero-Trust capability policies with full deny-trace audit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyEvalRequest"
+      responses:
+        "200":
+          description: Zero-Trust sandbox evaluation with ordered 5-gate deny-trace audit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyEvalResult"
+  /api/v1/sentinel/policy-yaml:
+    get:
+      tags: [Policy]
+      operationId: exportPolicyYaml
+      summary: Export active Zero-Trust Agent Firewall policy bundle as declarative YAML
+      responses:
+        "200":
+          description: Policy-as-Code YAML manifest
+          content:
+            text/plain:
+              schema:
+                type: string
+components:
+  schemas:
+    InspectRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+        source:
+          type: string
+          default: rag_chunk
+        requested_tool:
+          type: ["string", "null"]
+    ThreatFinding:
+      type: object
+      required: [rule_id, owasp_code, severity, layer, evidence, mitigation]
+      properties:
+        rule_id: { type: string }
+        owasp_code: { type: string }
+        severity: { type: string, enum: [LOW, MEDIUM, HIGH, CRITICAL] }
+        layer: { type: string }
+        evidence: { type: string }
+        mitigation: { type: string }
+    FirewallInspectionResult:
+      type: object
+      required: [decision, risk_score, findings, sanitized_text, partitioned_envelope, boundary_nonce, pii_masked_count, decoded_payload_scanned, audit_hash]
+      properties:
+        decision: { type: string, enum: [ALLOW, SANITIZED_ALLOW, QUARANTINE_APPROVAL, BLOCK] }
+        risk_score: { type: integer, minimum: 0, maximum: 100 }
+        findings:
+          type: array
+          items: { $ref: "#/components/schemas/ThreatFinding" }
+        sanitized_text: { type: string }
+        partitioned_envelope: { type: string }
+        boundary_nonce: { type: string }
+        pii_masked_count: { type: integer }
+        decoded_payload_scanned: { type: boolean }
+        audit_hash: { type: string }
+    McpVerifyRequest:
+      type: object
+      required: [server_id, tool_name, runtime_description, runtime_schema]
+      properties:
+        server_id: { type: string }
+        tool_name: { type: string }
+        runtime_description: { type: string }
+        runtime_schema: { type: object }
+    McpVerifyResponse:
+      type: object
+      required: [verified, decision, reason]
+      properties:
+        verified: { type: boolean }
+        decision: { type: string, enum: [ALLOW, BLOCK] }
+        reason: { type: string }
+        expected_sha256: { type: ["string", "null"] }
+        observed_sha256: { type: ["string", "null"] }
+    ApprovalCreateRequest:
+      type: object
+      required: [agent_id, tool_name, arguments]
+      properties:
+        agent_id: { type: string }
+        tool_name: { type: string }
+        arguments: { type: object }
+    ApprovalDecisionRequest:
+      type: object
+      required: [approve]
+      properties:
+        approve: { type: boolean }
+        approver: { type: string, default: security-lead@enterprise.io }
+        verify_arguments: { type: ["object", "null"] }
+    ActionApprovalTicket:
+      type: object
+      required: [ticket_id, agent_id, tool_name, arguments, action_digest, risk_tier, status]
+      properties:
+        ticket_id: { type: string }
+        agent_id: { type: string }
+        tool_name: { type: string }
+        arguments: { type: object }
+        action_digest: { type: string }
+        risk_tier: { type: string, enum: [HIGH, CRITICAL] }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED] }
+        approver: { type: ["string", "null"] }
+        created_at: { type: string }
+    CanaryInjectRequest:
+      type: object
+      required: [system_prompt]
+      properties:
+        system_prompt: { type: string, minLength: 1 }
+        rag_context: { type: string, default: "" }
+        tenant_id: { type: string, default: enterprise-core }
+        session_id: { type: string, default: sess-default }
+        classification: { type: string, default: CONFIDENTIAL }
+    CanaryInjectionEnvelope:
+      type: object
+      required: [canary_token, token_hex_payload, tenant_id, session_id, classification, injected_system_prompt, injected_rag_context, token_sha256]
+      properties:
+        canary_token: { type: string }
+        token_hex_payload: { type: string }
+        tenant_id: { type: string }
+        session_id: { type: string }
+        classification: { type: string }
+        injected_system_prompt: { type: string }
+        injected_rag_context: { type: string }
+        token_sha256: { type: string }
+    CanaryCheckRequest:
+      type: object
+      required: [model_output]
+      properties:
+        model_output: { type: string, minLength: 1 }
+        canary_token: { type: ["string", "null"] }
+        tenant_id: { type: string, default: enterprise-core }
+        session_id: { type: string, default: sess-default }
+        classification: { type: string, default: CONFIDENTIAL }
+    CanaryLeakHit:
+      type: object
+      required: [channel, severity, owasp_code, rule_id, evidence, mitigation]
+      properties:
+        channel: { type: string, enum: [VERBATIM, BASE64, HEX, URL_BEACON, OBFUSCATED, SEMANTIC_DLP] }
+        severity: { type: string, enum: [MEDIUM, HIGH, CRITICAL] }
+        owasp_code: { type: string }
+        rule_id: { type: string }
+        evidence: { type: string }
+        mitigation: { type: string }
+    ComplianceControlItem:
+      type: object
+      required: [code, name, framework, score, status, sentinel_layer]
+      properties:
+        code: { type: string }
+        name: { type: string }
+        framework: { type: string, enum: [OWASP_LLM, OWASP_ASI, EU_AI_ACT_ART15, NIST_AI_RMF_2] }
+        score: { type: integer }
+        status: { type: string, enum: [ENFORCED, MONITORED, DEGRADED] }
+        sentinel_layer: { type: string }
+    ComplianceScorecard:
+      type: object
+      required: [overall_readiness_pct, eu_ai_act_art15_score, nist_rmf_2_score, owasp_llm_avg_score, owasp_asi_avg_score, compliance_grade, owasp_llm_controls, owasp_asi_controls, eu_ai_act_controls, nist_rmf_controls, attestation_sha256]
+      properties:
+        overall_readiness_pct: { type: number }
+        eu_ai_act_art15_score: { type: number }
+        nist_rmf_2_score: { type: number }
+        owasp_llm_avg_score: { type: number }
+        owasp_asi_avg_score: { type: number }
+        compliance_grade: { type: string, enum: [A+, A, B, C, D] }
+        owasp_llm_controls:
+          type: array
+          items: { $ref: "#/components/schemas/ComplianceControlItem" }
+        owasp_asi_controls:
+          type: array
+          items: { $ref: "#/components/schemas/ComplianceControlItem" }
+        eu_ai_act_controls:
+          type: array
+          items: { $ref: "#/components/schemas/ComplianceControlItem" }
+        nist_rmf_controls:
+          type: array
+          items: { $ref: "#/components/schemas/ComplianceControlItem" }
+        attestation_sha256: { type: string }
+    CanaryCheckResult:
+      type: object
+      required: [decision, exfiltration_detected, canary_tripped, dlp_leak_count, risk_score, canary_token, channels_triggered, hits, redacted_output, compliance_scorecard, audit_hash]
+      properties:
+        decision: { type: string, enum: [ALLOW, REDACT_AND_ALERT, BLOCK_EXFILTRATION] }
+        exfiltration_detected: { type: boolean }
+        canary_tripped: { type: boolean }
+        dlp_leak_count: { type: integer }
+        risk_score: { type: integer }
+        canary_token: { type: string }
+        channels_triggered:
+          type: array
+          items: { type: string }
+        hits:
+          type: array
+          items: { $ref: "#/components/schemas/CanaryLeakHit" }
+        redacted_output: { type: string }
+        compliance_scorecard: { $ref: "#/components/schemas/ComplianceScorecard" }
+        audit_hash: { type: string }
+    RolePolicyOverride:
+      type: object
+      required: [role, allowed_tools]
+      properties:
+        role: { type: string }
+        allowed_tools:
+          type: array
+          items: { type: string }
+        denied_tools:
+          type: array
+          items: { type: string }
+        read_only_sql_only: { type: boolean, default: true }
+        max_spend_usd: { type: number, minimum: 0 }
+        max_session_spend_usd: { type: number, minimum: 0 }
+        hitl_threshold_usd: { type: number, minimum: 0 }
+        max_calls_per_minute: { type: integer, minimum: 1 }
+        allowed_egress_domains:
+          type: array
+          items: { type: string }
+        require_https_egress: { type: boolean, default: true }
+    PolicyEvalRequest:
+      type: object
+      required: [role, tool_name]
+      properties:
+        agent_id: { type: string, default: agent-runtime-01 }
+        role: { type: string }
+        tool_name: { type: string }
+        sql_query: { type: ["string", "null"] }
+        spend_usd: { type: number, minimum: 0, default: 0 }
+        session_spend_used_usd: { type: number, minimum: 0, default: 0 }
+        calls_in_window: { type: ["integer", "null"], minimum: 0 }
+        egress_url: { type: ["string", "null"] }
+        role_override:
+          anyOf:
+            - { $ref: "#/components/schemas/RolePolicyOverride" }
+            - { type: "null" }
+    PolicyCheckTrace:
+      type: object
+      required: [gate_id, passed, severity, owasp_code, reason, observed, policy_limit]
+      properties:
+        gate_id: { type: string }
+        passed: { type: boolean }
+        severity: { type: string, enum: [INFO, MEDIUM, HIGH, CRITICAL] }
+        owasp_code: { type: string }
+        reason: { type: string }
+        observed: { type: string }
+        policy_limit: { type: string }
+    PolicyEvalResult:
+      type: object
+      required: [decision, allowed, role, tool_name, failed_gates, traces, remaining_rate_budget, remaining_session_spend_usd, policy_digest_sha256, audit_hash]
+      properties:
+        decision: { type: string, enum: [ALLOW, DENY, REQUIRE_APPROVAL] }
+        allowed: { type: boolean }
+        role: { type: string }
+        tool_name: { type: string }
+        failed_gates:
+          type: array
+          items: { type: string }
+        traces:
+          type: array
+          items: { $ref: "#/components/schemas/PolicyCheckTrace" }
+        sql_ast_summary: { type: ["object", "null"] }
+        egress_host: { type: ["string", "null"] }
+        remaining_rate_budget: { type: integer }
+        remaining_session_spend_usd: { type: number }
+        policy_digest_sha256: { type: string }
+        audit_hash: { type: string }

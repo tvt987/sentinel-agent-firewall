@@ -198,7 +198,7 @@ export function sha256Hex(input: string): string {
     .join("");
 }
 
-function canonicalDigest(obj: unknown): string {
+export function canonicalDigest(obj: unknown): string {
   const sortKeys = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(sortKeys);
     if (v && typeof v === "object") {
@@ -583,5 +583,9 @@ export class SentinelRuntime {
     if (idx < 0) return false;
     this.auditRows[idx] = { ...this.auditRows[idx], summary: "FORGED_CLEAN_BY_ATTACKER" };
     return true;
+  }
+
+  recordExternalAudit(eventType: string, actor: string, decision: string, summary: string): AuditChainRow {
+    return this.appendAudit(eventType, actor, decision, summary);
   }
 }

@@ -1,27 +1,22 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import type { FirewallDecision } from "../engines/sentinelEngine";
+import type { TranslationCatalog } from "../i18n/translations";
 
-interface ZeroTrustPerimeter3DProps {
+export interface ZeroTrustPerimeter3DProps {
   decision: FirewallDecision;
   interceptLayerIndex: number;
   riskScore: number;
   rugPullActive: boolean;
+  labels: TranslationCatalog["perimeter"];
 }
-
-const LAYERS = [
-  "L1 NORMALIZER",
-  "L2 INJECTION",
-  "L3 PII VAULT",
-  "L4 NONCE ENVELOPE",
-  "L5 HITL GATE",
-];
 
 export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
   decision,
   interceptLayerIndex,
   riskScore,
   rugPullActive,
+  labels,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef({ decision, interceptLayerIndex, riskScore, rugPullActive });
@@ -76,8 +71,10 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     const startX = -4.2;
     const gateMats: THREE.MeshStandardMaterial[] = [];
     const gateFrames: THREE.LineBasicMaterial[] = [];
+    const geometries: THREE.BufferGeometry[] = [];
+    const materials: THREE.Material[] = [];
 
-    LAYERS.forEach((_, idx) => {
+    for (let idx = 0; idx < 5; idx++) {
       const x = startX + idx * spacing;
       const mat = new THREE.MeshStandardMaterial({
         color: 0x0e7490,
@@ -88,16 +85,24 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         side: THREE.DoubleSide,
       });
       gateMats.push(mat);
-      const plane = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.4, 2.8), mat);
+      materials.push(mat);
+      const planeGeo = new THREE.BoxGeometry(0.12, 2.4, 2.8);
+      geometries.push(planeGeo);
+      const plane = new THREE.Mesh(planeGeo, mat);
       plane.position.set(x, 0, 0);
       scene.add(plane);
 
       const frameMat = new THREE.LineBasicMaterial({ color: 0x22d3ee });
       gateFrames.push(frameMat);
-      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(0.14, 2.44, 2.84)), frameMat);
+      materials.push(frameMat);
+      const boxGeo = new THREE.BoxGeometry(0.14, 2.44, 2.84);
+      const edgeGeo = new THREE.EdgesGeometry(boxGeo);
+      boxGeo.dispose();
+      geometries.push(edgeGeo);
+      const edges = new THREE.LineSegments(edgeGeo, frameMat);
       edges.position.set(x, 0, 0);
       scene.add(edges);
-    });
+    }
 
     // Protected LLM Agent Core on right
     const coreMat = new THREE.MeshStandardMaterial({
@@ -107,22 +112,29 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
       metalness: 0.7,
       roughness: 0.2,
     });
-    const llmCore = new THREE.Mesh(new THREE.IcosahedronGeometry(0.72, 1), coreMat);
+    materials.push(coreMat);
+    const coreGeo = new THREE.IcosahedronGeometry(0.72, 1);
+    geometries.push(coreGeo);
+    const llmCore = new THREE.Mesh(coreGeo, coreMat);
     llmCore.position.set(6.0, 0, 0);
     scene.add(llmCore);
 
-    const coreWire = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.95, 1),
-      new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true, transparent: true, opacity: 0.35 })
-    );
+    const wireGeo = new THREE.IcosahedronGeometry(0.95, 1);
+    const wireMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true, transparent: true, opacity: 0.35 });
+    geometries.push(wireGeo);
+    materials.push(wireMat);
+    const coreWire = new THREE.Mesh(wireGeo, wireMat);
     coreWire.position.copy(llmCore.position);
     scene.add(coreWire);
 
     // Incoming payload packet spheres
     const packets: THREE.Mesh[] = [];
     const packetMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+    const packetGeo = new THREE.SphereGeometry(0.1, 10, 10);
+    materials.push(packetMat);
+    geometries.push(packetGeo);
     for (let i = 0; i < 18; i++) {
-      const p = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 10), packetMat);
+      const p = new THREE.Mesh(packetGeo, packetMat);
       scene.add(p);
       packets.push(p);
     }
@@ -191,6 +203,8 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", onResize);
+      geometries.forEach((g) => g.dispose());
+      materials.forEach((m) => m.dispose());
       renderer.dispose();
     };
   }, []);
@@ -198,7 +212,7 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
   if (webglFallback) {
     return (
       <div className="flex h-[310px] items-center justify-center border border-cyan-500/20 bg-[#0B0F14] font-mono text-xs text-cyan-300">
-        [3D PERIMETER FALLBACK] DECISION={decision} | RISK={riskScore}/100
+        {labels.fallback} {labels.verdict}={decision} | RISK={riskScore}/100
       </div>
     );
   }
@@ -206,9 +220,9 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
   return (
     <div className="relative h-[310px] w-full overflow-hidden border border-cyan-500/20 bg-[#06080B]">
       <div ref={hostRef} className="h-full w-full" />
-      <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2 font-mono text-[10px]">
+      <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-wrap gap-2 font-mono text-[10px]">
         <span className="border border-cyan-500/35 bg-[#06080B]/85 px-2 py-1 text-cyan-300">
-          3D ZERO-TRUST AGENT PERIMETER // 5 DEFENSE GATES -&gt; LLM CORE
+          {labels.header}
         </span>
         <span
           className={`border px-2 py-1 ${
@@ -219,13 +233,13 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
                 : "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
           }`}
         >
-          VERDICT: {decision} ({riskScore}/100)
+          {labels.verdict}: {decision} ({riskScore}/100)
         </span>
       </div>
       <div className="pointer-events-none absolute bottom-2 left-3 right-3 grid grid-cols-5 gap-1 font-mono text-[9px] text-slate-400">
-        {LAYERS.map((lbl, idx) => (
+        {labels.layers.map((lbl, idx) => (
           <div
-            key={lbl}
+            key={idx}
             className={`truncate border px-1.5 py-1 text-center ${
               decision === "BLOCK" && idx === Math.min(4, interceptLayerIndex)
                 ? "border-rose-500/60 bg-rose-500/20 text-rose-200"
@@ -239,3 +253,5 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     </div>
   );
 };
+
+export default ZeroTrustPerimeter3D;

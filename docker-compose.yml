@@ -1,0 +1,39 @@
+services:
+  sentinel-guard-python:
+    build:
+      context: ./services/sentinel-guard-python
+      dockerfile: Dockerfile
+    image: sentinel-agent-firewall/guard-python:3.0.0
+    container_name: sentinel-guard-python
+    ports:
+      - "8000:8000"
+    environment:
+      - PYTHONUNBUFFERED=1
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  sentinel-console-dev:
+    image: node:22-alpine
+    container_name: sentinel-console-dev
+    profiles: ["dev"]
+    working_dir: /workspace
+    volumes:
+      - ./web/sentinel-console:/workspace
+    ports:
+      - "5173:5173"
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    depends_on:
+      sentinel-guard-python:
+        condition: service_healthy

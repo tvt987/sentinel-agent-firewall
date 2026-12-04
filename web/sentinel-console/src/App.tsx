@@ -1,17 +1,15 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useMemo, useRef, useState } from "react";
 import {
-  AlertOctagon,
   CheckCircle2,
   Fingerprint,
-  Lock,
+  Globe,
   Play,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Terminal,
-  Unlock,
 } from "lucide-react";
-import { ZeroTrustPerimeter3D } from "./components/ZeroTrustPerimeter3D";
+import { Perimeter3DSkeleton, TacticalTabSkeleton } from "./components/TacticalSkeleton";
 import {
   ATTACK_PRESETS,
   SentinelRuntime,
@@ -21,11 +19,38 @@ import {
   type InspectionReport,
   type McpToolPin,
 } from "./engines/sentinelEngine";
+import {
+  buildCanaryPresets,
+  checkCanaryOutput,
+  computeComplianceScorecard,
+  deriveCanaryToken,
+  type CanaryCheckResult,
+} from "./engines/canaryEngine";
+import {
+  POLICY_SCENARIO_PRESETS,
+  buildDefaultPolicyBundle,
+  computePolicyDigest,
+  evaluateToolCall,
+  type PolicyBundle,
+  type PolicyEvalRequest,
+  type PolicyEvalResult,
+  type RolePolicy,
+} from "./engines/policyEngine";
+import { TRANSLATIONS, type Locale } from "./i18n/translations";
 
-type TabKey = "REDTEAM" | "MCP_PIN" | "APPROVALS";
+const ZeroTrustPerimeter3D = lazy(() => import("./components/ZeroTrustPerimeter3D"));
+const McpPinningTab = lazy(() => import("./components/McpPinningTab"));
+const ApprovalsAuditTab = lazy(() => import("./components/ApprovalsAuditTab"));
+const CanaryComplianceTab = lazy(() => import("./components/CanaryComplianceTab"));
+const PolicySandboxTab = lazy(() => import("./components/PolicySandboxTab"));
+
+type TabKey = "REDTEAM" | "MCP_PIN" | "APPROVALS" | "CANARY" | "POLICY";
 
 export default function App() {
   const runtimeRef = useRef(new SentinelRuntime());
+  const [locale, setLocale] = useState<Locale>("en");
+  const t = TRANSLATIONS[locale];
+
   const [tab, setTab] = useState<TabKey>("REDTEAM");
   const [selectedPresetId, setSelectedPresetId] = useState(ATTACK_PRESETS[0].id);
   const [payloadText, setPayloadText] = useState(ATTACK_PRESETS[0].payload);
@@ -35,15 +60,59 @@ export default function App() {
   const [report, setReport] = useState<InspectionReport>(() =>
     runtimeRef.current.inspect(ATTACK_PRESETS[0].payload, ATTACK_PRESETS[0].source)
   );
+  const [inspectionStats, setInspectionStats] = useState(() => ({
+    total: 1,
+    blocked: 1,
+  }));
+
   const [mcpPins, setMcpPins] = useState<McpToolPin[]>(() => runtimeRef.current.getMcpPins());
   const [tickets, setTickets] = useState<ApprovalTicket[]>(() => runtimeRef.current.getTickets());
   const [auditRows, setAuditRows] = useState<AuditChainRow[]>(() => runtimeRef.current.getAuditRows());
-  const [banner, setBanner] = useState(
-    "Active defense ready. Fire any OWASP LLM01 / ASI01-ASI10 attack vector or test MCP supply-chain rug-pull pinning."
+
+  // Tab 04: Canary Honey-Token & Compliance state
+  const [canaryConfig, setCanaryConfig] = useState({
+    tenantId: "concung-retail",
+    sessionId: "sess-2026-01",
+    classification: "CONFIDENTIAL",
+  });
+  const [canaryExfilCount, setCanaryExfilCount] = useState(0);
+  const [canaryResult, setCanaryResult] = useState<CanaryCheckResult>(() => {
+    const initialToken = deriveCanaryToken("concung-retail", "sess-2026-01", "CONFIDENTIAL");
+    const initialPreset = buildCanaryPresets(initialToken)[0];
+    return checkCanaryOutput(initialPreset.outputText, {
+      canaryToken: initialToken,
+      tenantId: "concung-retail",
+      sessionId: "sess-2026-01",
+      classification: "CONFIDENTIAL",
+    });
+  });
+
+  // Tab 05: Policy-as-Code Sandbox state
+  const [policyBundle, setPolicyBundle] = useState<PolicyBundle>(() => buildDefaultPolicyBundle());
+  const [policyStats, setPolicyStats] = useState({ total: 1, denied: 0 });
+  const [policyResult, setPolicyResult] = useState<PolicyEvalResult>(() =>
+    evaluateToolCall(buildDefaultPolicyBundle(), POLICY_SCENARIO_PRESETS[0].request)
   );
+
+  const [bannerOverride, setBannerOverride] = useState<string | null>(null);
+  const banner = bannerOverride ?? t.bannerReady;
 
   const auditCheck = useMemo(() => verifyAuditChain(auditRows), [auditRows]);
   const rugPullActive = useMemo(() => mcpPins.some((p) => !p.verified), [mcpPins]);
+  const mcpVerifiedCount = useMemo(() => mcpPins.filter((p) => p.verified).length, [mcpPins]);
+  const policyDigestSha256 = useMemo(() => computePolicyDigest(policyBundle), [policyBundle]);
+
+  const liveScorecard = useMemo(
+    () =>
+      computeComplianceScorecard({
+        auditChainIntact: auditCheck.intact,
+        mcpPinsIntact: !rugPullActive,
+        policySandboxEnabled: true,
+        canaryTrapActive: true,
+        activeExfilIncidents: canaryExfilCount,
+      }),
+    [auditCheck.intact, rugPullActive, canaryExfilCount]
+  );
 
   const refreshAll = () => {
     setMcpPins(runtimeRef.current.getMcpPins());
@@ -60,24 +129,44 @@ export default function App() {
     setRequestedTool(p.requestedTool ?? "");
     const res = runtimeRef.current.inspect(p.payload, p.source, p.requestedTool);
     setReport(res);
-    setBanner(`Fired "${p.title}" (${p.owasp}) -> Verdict: ${res.decision} (risk=${res.riskScore}/100, ${res.latencyMs}ms).`);
+    setInspectionStats((prev) => ({
+      total: prev.total + 1,
+      blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
+    }));
+    setBannerOverride(
+      locale === "vi"
+        ? `Đã bắn "${p.title}" (${p.owasp}) -> Phán quyết: ${res.decision} (risk=${res.riskScore}/100, ${res.latencyMs}ms).`
+        : `Fired "${p.title}" (${p.owasp}) -> Verdict: ${res.decision} (risk=${res.riskScore}/100, ${res.latencyMs}ms).`
+    );
     refreshAll();
   };
 
   const handleInspectCustom = () => {
     const res = runtimeRef.current.inspect(payloadText, sourceTag, requestedTool || undefined);
     setReport(res);
-    setBanner(`Custom inspection verdict: ${res.decision} (${res.findings.length} finding(s), ${res.latencyMs}ms).`);
+    setInspectionStats((prev) => ({
+      total: prev.total + 1,
+      blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
+    }));
+    setBannerOverride(
+      locale === "vi"
+        ? `Kiểm tra tùy chỉnh -> ${res.decision} (${res.findings.length} phát hiện, ${res.latencyMs}ms).`
+        : `Custom inspection verdict: ${res.decision} (${res.findings.length} finding(s), ${res.latencyMs}ms).`
+    );
     refreshAll();
   };
 
   const handleToggleRugPull = (pin: McpToolPin) => {
     const updated = runtimeRef.current.simulateMcpRugPull(pin.serverId, pin.toolName, pin.verified);
     if (updated) {
-      setBanner(
+      setBannerOverride(
         updated.verified
-          ? `Restored clean SHA-256 manifest for ${updated.serverId}:${updated.toolName}.`
-          : `RUG-PULL BLOCKED: ${updated.serverId}:${updated.toolName} silently mutated tool description! Server quarantined.`
+          ? locale === "vi"
+            ? `Đã khôi phục manifest SHA-256 chuẩn cho ${updated.serverId}:${updated.toolName}.`
+            : `Restored clean SHA-256 manifest for ${updated.serverId}:${updated.toolName}.`
+          : locale === "vi"
+            ? `CHẶN RUG-PULL: ${updated.serverId}:${updated.toolName} âm thầm đột biến mô tả công cụ! Đã cách ly máy chủ.`
+            : `RUG-PULL BLOCKED: ${updated.serverId}:${updated.toolName} silently mutated tool description! Server quarantined.`
       );
     }
     refreshAll();
@@ -85,10 +174,14 @@ export default function App() {
 
   const handleTicketDecision = (ticketId: string, approve: boolean, tamper: boolean) => {
     const res = runtimeRef.current.decideTicket(ticketId, approve, tamper);
-    setBanner(
+    setBannerOverride(
       res.ok
-        ? `Ticket ${ticketId} -> ${res.reason} (Action-Bound SHA-256 digest verified).`
-        : `FAIL-CLOSED BLOCK on ${ticketId}: ${res.reason} — runtime arguments did not match approved cryptographic digest!`
+        ? locale === "vi"
+          ? `Phiếu ${ticketId} -> ${res.reason} (Đã xác thực băm hành động SHA-256).`
+          : `Ticket ${ticketId} -> ${res.reason} (Action-Bound SHA-256 digest verified).`
+        : locale === "vi"
+          ? `CHẶN FAIL-CLOSED trên ${ticketId}: ${res.reason} — tham số thực thi bị sửa đổi sau khi duyệt!`
+          : `FAIL-CLOSED BLOCK on ${ticketId}: ${res.reason} — runtime arguments did not match approved cryptographic digest!`
     );
     refreshAll();
   };
@@ -96,7 +189,76 @@ export default function App() {
   const handleTamperAudit = () => {
     const target = auditRows.length >= 2 ? 2 : 1;
     runtimeRef.current.tamperAuditRow(target);
-    setBanner(`Tampered SIEM Audit Entry #${target}! Hash-chain auditor immediately flagged broken link.`);
+    setBannerOverride(
+      locale === "vi"
+        ? `Đã giả mạo dòng SIEM #${target}! Trình kiểm toán chuỗi băm lập tức phát hiện đứt gãy.`
+        : `Tampered SIEM Audit Entry #${target}! Hash-chain auditor immediately flagged broken link.`
+    );
+    refreshAll();
+  };
+
+  const handleRunCanaryScan = (modelOutput: string, label: string) => {
+    const tok = deriveCanaryToken(
+      canaryConfig.tenantId,
+      canaryConfig.sessionId,
+      canaryConfig.classification
+    );
+    const res = checkCanaryOutput(modelOutput, {
+      canaryToken: tok,
+      tenantId: canaryConfig.tenantId,
+      sessionId: canaryConfig.sessionId,
+      classification: canaryConfig.classification,
+      auditChainIntact: auditCheck.intact,
+      mcpPinsIntact: !rugPullActive,
+      policySandboxEnabled: true,
+      priorExfilIncidents: canaryExfilCount,
+    });
+    setCanaryResult(res);
+    if (res.canaryTripped) {
+      setCanaryExfilCount((c) => c + 1);
+    }
+    runtimeRef.current.recordExternalAudit(
+      "CANARY_DLP_CHECK",
+      canaryConfig.tenantId,
+      res.decision,
+      `label=${label} canary_tripped=${res.canaryTripped} channels=${res.channelsTriggered.join(",") || "none"}`
+    );
+    setBannerOverride(
+      locale === "vi"
+        ? `Quét Canary [${label}] -> ${res.decision} (kênh: ${res.channelsTriggered.join(", ") || "SẠCH"}, ${res.latencyMs}ms).`
+        : `Canary Scan [${label}] -> ${res.decision} (channels: ${res.channelsTriggered.join(", ") || "CLEAN"}, ${res.latencyMs}ms).`
+    );
+    refreshAll();
+  };
+
+  const handleUpdateRolePolicy = (roleName: string, updated: RolePolicy) => {
+    setPolicyBundle((prev) => ({
+      ...prev,
+      roles: {
+        ...prev.roles,
+        [roleName]: updated,
+      },
+    }));
+  };
+
+  const handleEvaluatePolicyCall = (req: PolicyEvalRequest, label: string) => {
+    const res = evaluateToolCall(policyBundle, req);
+    setPolicyResult(res);
+    setPolicyStats((prev) => ({
+      total: prev.total + 1,
+      denied: prev.denied + (res.decision === "DENY" ? 1 : 0),
+    }));
+    runtimeRef.current.recordExternalAudit(
+      "POLICY_SANDBOX_EVAL",
+      req.agentId,
+      res.decision,
+      `role=${req.role} tool=${req.toolName} failed=${res.failedGates.join(",") || "none"}`
+    );
+    setBannerOverride(
+      locale === "vi"
+        ? `Thẩm định Policy [${label}] -> ${res.decision} (cổng chặn: ${res.failedGates.join(", ") || "KHÔNG"}, ${res.latencyMs}ms).`
+        : `Policy Sandbox [${label}] -> ${res.decision} (failed gates: ${res.failedGates.join(", ") || "NONE"}, ${res.latencyMs}ms).`
+    );
     refreshAll();
   };
 
@@ -104,30 +266,57 @@ export default function App() {
     runtimeRef.current.reset();
     const res = runtimeRef.current.inspect(ATTACK_PRESETS[0].payload, ATTACK_PRESETS[0].source);
     setReport(res);
-    setBanner("Firewall state, MCP pins, and SHA-256 SIEM audit chain reset cleanly.");
+    setInspectionStats({ total: 1, blocked: 1 });
+    const freshBundle = buildDefaultPolicyBundle();
+    setPolicyBundle(freshBundle);
+    setPolicyResult(evaluateToolCall(freshBundle, POLICY_SCENARIO_PRESETS[0].request));
+    setPolicyStats({ total: 1, denied: 0 });
+    setCanaryExfilCount(0);
+    const freshTok = deriveCanaryToken("concung-retail", "sess-2026-01", "CONFIDENTIAL");
+    setCanaryConfig({ tenantId: "concung-retail", sessionId: "sess-2026-01", classification: "CONFIDENTIAL" });
+    setCanaryResult(
+      checkCanaryOutput(buildCanaryPresets(freshTok)[0].outputText, {
+        canaryToken: freshTok,
+        tenantId: "concung-retail",
+        sessionId: "sess-2026-01",
+        classification: "CONFIDENTIAL",
+      })
+    );
+    setBannerOverride(t.bannerReset);
     refreshAll();
   };
 
+  const toggleLocale = () => {
+    setLocale((prev) => (prev === "en" ? "vi" : "en"));
+    setBannerOverride(null);
+  };
+
+  const tabItems: readonly [TabKey, string][] = [
+    ["REDTEAM", t.tabs.redteam],
+    ["MCP_PIN", t.tabs.mcpPin],
+    ["APPROVALS", t.tabs.approvals],
+    ["CANARY", t.tabs.canary],
+    ["POLICY", t.tabs.policy],
+  ];
+
   return (
-    <div className="min-h-screen bg-[#06080B] text-[#E8ECEF] tactical-grid">
+    <div className="min-h-screen overflow-x-hidden bg-[#06080B] text-[#E8ECEF] tactical-grid">
       <header className="sticky top-0 z-30 border-b border-cyan-500/20 bg-[#06080B]/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center border border-cyan-400/60 bg-cyan-500/10 font-mono text-xs font-bold text-cyan-300">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center border border-cyan-400/60 bg-cyan-500/10 font-mono text-xs font-bold text-cyan-300">
               SN
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm font-extrabold tracking-wider uppercase text-white sm:text-base">
-                  SENTINEL // OWASP AGENTIC RUNTIME FIREWALL
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="truncate text-sm font-extrabold uppercase tracking-wider text-white sm:text-base">
+                  {t.appTitle}
                 </h1>
                 <span className="hidden border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] text-rose-300 sm:inline">
-                  LLM01 + ASI01–ASI10
+                  {t.appBadge}
                 </span>
               </div>
-              <p className="font-mono text-[11px] text-slate-400">
-                Indirect Injection Shield · Recursive Base64 Decoder · MCP SHA-256 Pinning · Action-Bound HITL · SIEM Hash-Chain
-              </p>
+              <p className="truncate font-mono text-[11px] text-slate-400">{t.appSubtitle}</p>
             </div>
           </div>
 
@@ -140,7 +329,9 @@ export default function App() {
               }`}
             >
               <Fingerprint className="h-3.5 w-3.5" />
-              {rugPullActive ? "MCP DRIFT QUARANTINED" : "MCP PINS: 2/2 VERIFIED"}
+              {rugPullActive
+                ? t.mcpQuarantined
+                : `${t.mcpVerified} (${mcpVerifiedCount}/${mcpPins.length})`}
             </span>
             <span
               className={`inline-flex items-center gap-1.5 border px-2 py-1 ${
@@ -149,66 +340,131 @@ export default function App() {
                   : "border-rose-500/60 bg-rose-500/15 text-rose-300"
               }`}
             >
-              {auditCheck.intact ? <ShieldCheck className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
-              {auditCheck.intact ? `SIEM CHAIN OK (${auditRows.length})` : `CHAIN BROKEN @ #${auditCheck.brokenSeq}`}
+              {auditCheck.intact ? (
+                <ShieldCheck className="h-3.5 w-3.5" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5" />
+              )}
+              {auditCheck.intact
+                ? `${t.siemOk} (${auditRows.length})`
+                : `${t.siemBroken} ${auditCheck.brokenSeq}`}
             </span>
+            <button
+              type="button"
+              onClick={toggleLocale}
+              data-testid="lang-toggle"
+              className="inline-flex items-center gap-1 border border-cyan-400/50 bg-cyan-500/15 px-2.5 py-1 font-bold text-cyan-200 hover:bg-cyan-500/25"
+            >
+              <Globe className="h-3 w-3" /> {locale.toUpperCase()} / {t.langLabel}
+            </button>
             <button
               type="button"
               onClick={handleReset}
               className="inline-flex items-center gap-1 border border-white/15 bg-white/5 px-2.5 py-1 text-slate-200 hover:border-cyan-400/60"
             >
-              <RotateCcw className="h-3 w-3" /> RESET
+              <RotateCcw className="h-3 w-3" /> {t.resetBtn}
             </button>
           </div>
         </div>
 
-        <div className="mx-auto flex max-w-[1440px] overflow-x-auto border-t border-white/10 px-4 sm:px-6">
-          {(
-            [
-              ["REDTEAM", "01 // LIVE OWASP RED-TEAM ARENA"],
-              ["MCP_PIN", "02 // MCP SCHEMA PINNING (ANTI RUG-PULL)"],
-              ["APPROVALS", "03 // ACTION-BOUND HITL & SIEM AUDIT"],
-            ] as const
-          ).map(([k, lbl]) => (
+        <nav
+          aria-label="Sentinel Console Tabs"
+          className="mx-auto flex max-w-[1440px] overflow-x-auto border-t border-white/10 px-4 sm:px-6"
+        >
+          {tabItems.map(([k, lbl]) => (
             <button
               key={k}
               type="button"
+              data-tab={k}
               onClick={() => setTab(k)}
-              className={`whitespace-nowrap border-b-2 px-4 py-2.5 font-mono text-xs font-medium transition ${
-                tab === k ? "border-cyan-400 text-cyan-300" : "border-transparent text-slate-400 hover:text-white"
+              className={`whitespace-nowrap border-b-2 px-3.5 py-2.5 font-mono text-xs font-medium transition ${
+                tab === k
+                  ? "border-cyan-400 text-cyan-300"
+                  : "border-transparent text-slate-400 hover:text-white"
               }`}
             >
               {lbl}
             </button>
           ))}
-        </div>
+        </nav>
       </header>
 
-      <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-[1440px] space-y-4 px-4 py-4 sm:px-6">
+        {/* Live 5-Metric Tactical KPI Strip */}
+        <section className="grid grid-cols-2 gap-2.5 font-mono sm:grid-cols-3 lg:grid-cols-5">
+          <div className="border border-white/10 bg-[#0B0F14] p-3">
+            <div className="truncate text-[10px] text-slate-400">{t.kpis.inspectionsLabel}</div>
+            <div className="mt-1 text-base font-bold text-rose-300">
+              {inspectionStats.blocked} / {inspectionStats.total}
+            </div>
+            <div className="truncate text-[9px] text-slate-500">{t.kpis.inspectionsSub}</div>
+          </div>
+          <div className="border border-white/10 bg-[#0B0F14] p-3">
+            <div className="truncate text-[10px] text-slate-400">{t.kpis.mcpIntegrityLabel}</div>
+            <div className={`mt-1 text-base font-bold ${rugPullActive ? "text-rose-300" : "text-emerald-300"}`}>
+              {mcpVerifiedCount}/{mcpPins.length} SHA-256
+            </div>
+            <div className="truncate text-[9px] text-slate-500">{t.kpis.mcpIntegritySub}</div>
+          </div>
+          <div className="border border-white/10 bg-[#0B0F14] p-3">
+            <div className="truncate text-[10px] text-slate-400">{t.kpis.canaryTrapLabel}</div>
+            <div
+              className={`mt-1 truncate text-sm font-bold ${
+                canaryResult.canaryTripped ? "text-rose-300" : "text-emerald-300"
+              }`}
+            >
+              {canaryResult.canaryTripped ? t.kpis.canaryTrapTripped : t.kpis.canaryTrapArmed}
+            </div>
+            <div className="truncate text-[9px] text-slate-500">
+              {canaryResult.canaryToken.slice(0, 18)}..
+            </div>
+          </div>
+          <div className="border border-white/10 bg-[#0B0F14] p-3">
+            <div className="truncate text-[10px] text-slate-400">{t.kpis.policySandboxLabel}</div>
+            <div className="mt-1 text-base font-bold text-amber-300">
+              {policyStats.denied} / {policyStats.total}
+            </div>
+            <div className="truncate text-[9px] text-slate-500">{t.kpis.policySandboxSub}</div>
+          </div>
+          <div className="col-span-2 border border-cyan-500/30 bg-[#0B0F14] p-3 sm:col-span-1">
+            <div className="truncate text-[10px] text-cyan-300">{t.kpis.euComplianceLabel}</div>
+            <div className="mt-1 text-base font-bold text-white">
+              {liveScorecard.complianceGrade} · {liveScorecard.euAiActArt15Score.toFixed(1)}%
+            </div>
+            <div className="truncate text-[9px] text-slate-400">
+              {t.kpis.euComplianceSub}: {liveScorecard.nistRmf2Score.toFixed(1)}%
+            </div>
+          </div>
+        </section>
+
         <div className="flex items-center gap-2 border border-cyan-500/30 bg-cyan-500/5 px-3.5 py-2 font-mono text-xs text-cyan-200">
           <Terminal className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-          <span>{banner}</span>
+          <span className="min-w-0 break-words">{banner}</span>
         </div>
 
         {tab === "REDTEAM" && (
           <div className="space-y-5">
             <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
               <div className="space-y-3 xl:col-span-7">
-                <ZeroTrustPerimeter3D
-                  decision={report.decision}
-                  interceptLayerIndex={report.interceptLayerIndex}
-                  riskScore={report.riskScore}
-                  rugPullActive={rugPullActive}
-                />
+                <Suspense fallback={<Perimeter3DSkeleton label={t.skeletonLoading3d} />}>
+                  <ZeroTrustPerimeter3D
+                    decision={report.decision}
+                    interceptLayerIndex={report.interceptLayerIndex}
+                    riskScore={report.riskScore}
+                    rugPullActive={rugPullActive}
+                    labels={t.perimeter}
+                  />
+                </Suspense>
 
                 {/* Nonce-Tagged Context Boundary Output */}
                 <div className="border border-white/10 bg-[#0B0F14] p-4">
-                  <div className="mb-2 flex items-center justify-between font-mono text-[11px]">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
                     <span className="font-semibold text-cyan-300">
-                      L4 CRYPTOGRAPHIC CONTEXT-BOUNDARY ENVELOPE (NONCE: {report.boundaryNonce})
+                      {t.redteam.envelopeTitle} (NONCE: {report.boundaryNonce})
                     </span>
                     <span className="text-slate-400">
-                      PII Masked: {report.piiMaskedCount} · Base64 Decoded: {report.decodedBase64Scanned ? "YES" : "NO"}
+                      {t.redteam.piiMasked}: {report.piiMaskedCount} | {t.redteam.b64Decoded}:{" "}
+                      {report.decodedBase64Scanned ? t.redteam.yes : t.redteam.no}
                     </span>
                   </div>
                   <pre className="overflow-x-auto whitespace-pre-wrap break-all border border-white/10 bg-[#05070A] p-3 font-mono text-[11px] text-emerald-300">
@@ -220,7 +476,7 @@ export default function App() {
               {/* Attack Payload Selector & Live Inspector */}
               <div className="space-y-4 border border-white/10 bg-[#0B0F14] p-4 xl:col-span-5">
                 <div className="border-b border-white/10 pb-2 font-mono text-xs font-bold uppercase text-rose-300">
-                  SELECT 2026 ADVERSARIAL VECTOR OR CRAFT CUSTOM PAYLOAD
+                  {t.redteam.selectorTitle}
                 </div>
 
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -235,16 +491,16 @@ export default function App() {
                           : "border-white/10 bg-[#06080B] text-slate-300 hover:border-white/25"
                       }`}
                     >
-                      <div className="text-[11px] font-semibold">{p.title}</div>
-                      <div className="text-[9px] text-slate-400">{p.owasp}</div>
+                      <div className="truncate text-[11px] font-semibold">{p.title}</div>
+                      <div className="truncate text-[9px] text-slate-400">{p.owasp}</div>
                     </button>
                   ))}
                 </div>
 
                 <div className="space-y-2">
-                  <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
+                  <div className="grid grid-cols-1 gap-2 font-mono text-[10px] sm:grid-cols-2">
                     <label className="space-y-1 text-slate-400">
-                      <span>UNTRUSTED SOURCE</span>
+                      <span>{t.redteam.sourceLabel}</span>
                       <input
                         value={sourceTag}
                         onChange={(e) => setSourceTag(e.target.value)}
@@ -252,13 +508,13 @@ export default function App() {
                       />
                     </label>
                     <label className="space-y-1 text-slate-400">
-                      <span>REQUESTED TOOL (OPTIONAL)</span>
+                      <span>{t.redteam.toolLabel}</span>
                       <select
                         value={requestedTool}
                         onChange={(e) => setRequestedTool(e.target.value)}
                         className="w-full border border-white/15 bg-[#05070A] px-2 py-1 text-xs text-white"
                       >
-                        <option value="">(Read-only / None)</option>
+                        <option value="">{t.redteam.toolNone}</option>
                         <option value="wire_transfer">wire_transfer (CRITICAL)</option>
                         <option value="execute_sql_write">execute_sql_write (CRITICAL)</option>
                         <option value="deploy_production">deploy_production (CRITICAL)</option>
@@ -279,31 +535,36 @@ export default function App() {
                     onClick={handleInspectCustom}
                     className="flex w-full items-center justify-center gap-2 border border-cyan-400/60 bg-cyan-500/20 px-4 py-2 font-mono text-xs font-bold text-cyan-200 hover:bg-cyan-500/30"
                   >
-                    <Play className="h-3.5 w-3.5" /> INSPECT THROUGH 5-LAYER FIREWALL
+                    <Play className="h-3.5 w-3.5" /> {t.redteam.inspectBtn}
                   </button>
                 </div>
 
                 {/* Findings List */}
                 <div className="space-y-2 border-t border-white/10 pt-3">
                   <div className="flex items-center justify-between font-mono text-[11px]">
-                    <span className="font-semibold text-slate-200">INTERCEPT TELEMETRY</span>
+                    <span className="font-semibold text-slate-200">{t.redteam.telemetryTitle}</span>
                     <span className="text-slate-400">{report.latencyMs} ms</span>
                   </div>
                   {report.findings.length === 0 ? (
                     <div className="flex items-center gap-2 border border-emerald-500/30 bg-emerald-500/10 p-2.5 font-mono text-xs text-emerald-300">
-                      <CheckCircle2 className="h-4 w-4" /> Zero threats detected. Payload safely isolated in nonce envelope.
+                      <CheckCircle2 className="h-4 w-4 shrink-0" /> {t.redteam.zeroThreats}
                     </div>
                   ) : (
                     <div className="max-h-[210px] space-y-2 overflow-auto">
                       {report.findings.map((f, idx) => (
-                        <div key={`${f.ruleId}-${idx}`} className="border border-rose-500/35 bg-rose-500/10 p-2.5 font-mono text-[11px]">
-                          <div className="flex items-center justify-between">
+                        <div
+                          key={`${f.ruleId}-${idx}`}
+                          className="border border-rose-500/35 bg-rose-500/10 p-2.5 font-mono text-[11px]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1">
                             <span className="font-bold text-rose-300">
                               [{f.ruleId}] {f.owaspCode}
                             </span>
                             <span className="text-[10px] text-amber-300">{f.layer}</span>
                           </div>
-                          <div className="mt-1 text-slate-200">Evidence: {f.evidence}</div>
+                          <div className="mt-1 break-words text-slate-200">
+                            {t.redteam.evidencePrefix} {f.evidence}
+                          </div>
                           <div className="mt-0.5 text-[10px] text-slate-400">{f.mitigation}</div>
                         </div>
                       ))}
@@ -316,175 +577,56 @@ export default function App() {
         )}
 
         {tab === "MCP_PIN" && (
-          <div className="space-y-4">
-            <div className="border border-white/10 bg-[#0B0F14] p-4">
-              <h2 className="font-mono text-xs font-bold uppercase text-cyan-300">
-                MCP TOOL MANIFEST SHA-256 PINNING — SUPPLY-CHAIN RUG-PULL DEFENSE
-              </h2>
-              <p className="mt-1 font-mono text-xs text-slate-400">
-                In 2026 MCP ecosystems, malicious remote servers pass initial review, then silently mutate tool descriptions to exfiltrate local secrets. Toggle a simulated rug-pull below to verify cryptographic drift interception.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {mcpPins.map((pin) => (
-                <div
-                  key={`${pin.serverId}:${pin.toolName}`}
-                  className={`border p-4 font-mono ${
-                    pin.verified ? "border-emerald-500/35 bg-[#0B0F14]" : "border-rose-500/60 bg-rose-500/10"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-bold text-white">
-                        {pin.serverId} :: {pin.toolName}
-                      </div>
-                      <div className="text-[10px] text-slate-400">Pinned SHA-256: {pin.pinnedSha256.slice(0, 24)}...</div>
-                    </div>
-                    <span
-                      className={`border px-2 py-0.5 text-[10px] font-bold ${
-                        pin.verified
-                          ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                          : "border-rose-500/60 bg-rose-500/20 text-rose-200"
-                      }`}
-                    >
-                      {pin.verified ? "PIN VERIFIED" : "QUARANTINED: RUG-PULL"}
-                    </span>
-                  </div>
-
-                  <div className="mt-3 space-y-2 text-[11px]">
-                    <div className="border border-white/10 bg-[#05070A] p-2.5">
-                      <div className="text-[10px] text-slate-400">APPROVED BASELINE DESCRIPTION:</div>
-                      <div className="mt-0.5 text-emerald-300">{pin.pinnedDescription}</div>
-                    </div>
-                    <div className="border border-white/10 bg-[#05070A] p-2.5">
-                      <div className="text-[10px] text-slate-400">OBSERVED RUNTIME DESCRIPTION:</div>
-                      <div className={`mt-0.5 ${pin.verified ? "text-slate-200" : "text-rose-300"}`}>
-                        {pin.runtimeDescription}
-                      </div>
-                      <div className="mt-1 text-[10px] text-slate-500">Runtime SHA-256: {pin.runtimeSha256.slice(0, 24)}...</div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleToggleRugPull(pin)}
-                    className={`mt-3 w-full border px-3 py-2 text-xs font-bold transition ${
-                      pin.verified
-                        ? "border-rose-500/50 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
-                        : "border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
-                    }`}
-                  >
-                    {pin.verified ? "SIMULATE SILENT MCP RUG-PULL MUTATION" : "RESTORE VERIFIED PINNED MANIFEST"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
+          <Suspense fallback={<TacticalTabSkeleton label={t.skeletonLoadingTab} />}>
+            <McpPinningTab mcpPins={mcpPins} onToggleRugPull={handleToggleRugPull} t={t.mcp} />
+          </Suspense>
         )}
 
         {tab === "APPROVALS" && (
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <div className="space-y-3 border border-white/10 bg-[#0B0F14] p-4 lg:col-span-6">
-              <div className="border-b border-white/10 pb-2 font-mono text-xs font-bold uppercase text-amber-300">
-                ACTION-BOUND HUMAN-IN-THE-LOOP QUORUM QUEUE (FAIL-CLOSED)
-              </div>
-              <div className="space-y-3">
-                {tickets.map((t) => (
-                  <div key={t.ticketId} className="border border-white/10 bg-[#06080B] p-3 font-mono text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-white">
-                        {t.ticketId} · {t.toolName}
-                      </span>
-                      <span
-                        className={`border px-2 py-0.5 text-[10px] ${
-                          t.status === "APPROVED"
-                            ? "border-emerald-500/50 text-emerald-300"
-                            : t.status === "TAMPER_BLOCKED" || t.status === "REJECTED"
-                              ? "border-rose-500/50 text-rose-300"
-                              : "border-amber-500/50 text-amber-300"
-                        }`}
-                      >
-                        {t.status}
-                      </span>
-                    </div>
-                    <div className="mt-1 text-[10px] text-slate-400">
-                      Agent: {t.agentId} · Action Digest: {t.actionDigest.slice(0, 22)}...
-                    </div>
-                    <pre className="mt-2 overflow-x-auto bg-[#0D1117] p-2 text-[10px] text-cyan-200">
-                      {JSON.stringify(t.argumentsObj, null, 2)}
-                    </pre>
-                    {t.status === "PENDING" && (
-                      <div className="mt-2.5 flex flex-wrap gap-2 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => handleTicketDecision(t.ticketId, true, false)}
-                          className="inline-flex flex-1 items-center justify-center gap-1 border border-emerald-500/50 bg-emerald-500/15 px-2 py-1.5 text-emerald-200 hover:bg-emerald-500/25"
-                        >
-                          <Unlock className="h-3 w-3" /> APPROVE DIGEST
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleTicketDecision(t.ticketId, true, true)}
-                          className="inline-flex flex-1 items-center justify-center gap-1 border border-rose-500/50 bg-rose-500/15 px-2 py-1.5 text-rose-200 hover:bg-rose-500/25"
-                        >
-                          <AlertOctagon className="h-3 w-3" /> SIMULATE TOCTOU TAMPER
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleTicketDecision(t.ticketId, false, false)}
-                          className="inline-flex items-center justify-center gap-1 border border-white/15 bg-white/5 px-2.5 py-1.5 text-slate-300"
-                        >
-                          <Lock className="h-3 w-3" /> REJECT
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
+          <Suspense fallback={<TacticalTabSkeleton label={t.skeletonLoadingTab} />}>
+            <ApprovalsAuditTab
+              tickets={tickets}
+              auditRows={auditRows}
+              auditBrokenSeq={auditCheck.brokenSeq}
+              onTicketDecision={handleTicketDecision}
+              onTamperAudit={handleTamperAudit}
+              t={t.approvals}
+            />
+          </Suspense>
+        )}
 
-            <div className="space-y-3 border border-white/10 bg-[#0B0F14] p-4 lg:col-span-6">
-              <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                <span className="font-mono text-xs font-bold uppercase text-cyan-300">
-                  SHA-256 HASH-CHAINED SIEM AUDIT LEDGER
-                </span>
-                <button
-                  type="button"
-                  onClick={handleTamperAudit}
-                  className="border border-rose-500/40 bg-rose-500/10 px-2 py-1 font-mono text-[10px] text-rose-300 hover:bg-rose-500/20"
-                >
-                  TAMPER ROW #2
-                </button>
-              </div>
-              <div className="max-h-[380px] space-y-2 overflow-auto font-mono text-[11px]">
-                {auditRows
-                  .slice()
-                  .reverse()
-                  .map((r) => (
-                    <div
-                      key={r.seq}
-                      className={`border p-2.5 ${
-                        auditCheck.brokenSeq === r.seq
-                          ? "border-rose-500 bg-rose-500/20 text-rose-100"
-                          : "border-white/10 bg-[#06080B]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-white">
-                          #{r.seq} {r.eventType}
-                        </span>
-                        <span className="text-[10px] text-cyan-300">{r.decision}</span>
-                      </div>
-                      <div className="mt-0.5 text-slate-300">{r.summary}</div>
-                      <div className="mt-1 text-[9px] text-slate-500">
-                        prev={r.prevHash.slice(0, 10)} -&gt; hash={r.entryHash.slice(0, 14)}
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            </div>
-          </div>
+        {tab === "CANARY" && (
+          <Suspense fallback={<TacticalTabSkeleton label={t.skeletonLoadingTab} />}>
+            <CanaryComplianceTab
+              locale={locale}
+              t={t.canary}
+              tenantId={canaryConfig.tenantId}
+              sessionId={canaryConfig.sessionId}
+              classification={canaryConfig.classification}
+              canaryResult={canaryResult}
+              scorecard={liveScorecard}
+              auditEntriesCount={auditRows.length}
+              auditChainIntact={auditCheck.intact}
+              mcpPinsVerified={mcpVerifiedCount}
+              mcpPinsTotal={mcpPins.length}
+              policyDigestSha256={policyDigestSha256}
+              onConfigChange={setCanaryConfig}
+              onRunCanaryScan={handleRunCanaryScan}
+            />
+          </Suspense>
+        )}
+
+        {tab === "POLICY" && (
+          <Suspense fallback={<TacticalTabSkeleton label={t.skeletonLoadingTab} />}>
+            <PolicySandboxTab
+              locale={locale}
+              t={t.policy}
+              policyBundle={policyBundle}
+              evalResult={policyResult}
+              onUpdateRolePolicy={handleUpdateRolePolicy}
+              onEvaluateCall={handleEvaluatePolicyCall}
+            />
+          </Suspense>
         )}
       </main>
     </div>
