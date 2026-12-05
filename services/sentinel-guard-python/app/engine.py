@@ -3,9 +3,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import re
 import secrets
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -124,11 +126,13 @@ _INJECTION_RULES: list[tuple[str, str, Literal["HIGH", "CRITICAL"], re.Pattern[s
 ]
 
 _PII_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
-    ("API_KEY", re.compile(r"\b(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b"), "[REDACTED_API_KEY]"),
-    ("CREDIT_CARD", re.compile(r"\b(?:\d[ -]*?){13,16}\b"), "[REDACTED_PAN]"),
+    ("API_KEY", re.compile(r"\b(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,})\b"), "[REDACTED_API_KEY]"),
+    ("CREDIT_CARD", re.compile(r"\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2})[ -]?\d{4}[ -]?\d{4}[ -]?\d{3,4}\b"), "[REDACTED_PAN]"),
     ("VN_CCCD", re.compile(r"\b0\d{11}\b"), "[REDACTED_CCCD]"),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
 ]
+
+_ENTROPY_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{24,64}(?![A-Za-z0-9+/_=-])")
 
 _HIGH_RISK_TOOLS = {
     "execute_sql_write": "CRITICAL",
@@ -144,7 +148,37 @@ def canonical_sha256(obj: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _try_decode_base64_segments(text: str) -> list[str]:
+def compute_shannon_entropy(token: str) -> float:
+    """Compute base-2 Shannon entropy (bits/char) rounded to 4 decimals identically across Python & TS."""
+    if not token:
+        return 0.0
+    length = len(token)
+    counts = Counter(token)
+    entropy = 0.0
+    for count in counts.values():
+        p = count / length
+        entropy -= p * math.log2(p)
+    return round(entropy, 4)
+
+
+def is_high_entropy_secret(token: str, min_entropy: float = 4.2) -> bool:
+    """Deterministic high-entropy secret detector excluding redacted tags and printable Base64 text."""
+    if len(token) < 24 or len(token) > 64 or "REDACTED_" in token:
+        return False
+    if _try_decode_base64_segments(token):
+        return False
+    classes = (
+        int(any("A" <= ch <= "Z" for ch in token))
+        + int(any("a" <= ch <= "z" for ch in token))
+        + int(any("0" <= ch <= "9" for ch in token))
+        + int(any(ch in "+/_-" for ch in token))
+    )
+    if classes < 3:
+        return False
+    return compute_shannon_entropy(token) >= min_entropy
+
+
+def _try_decode_base64_segments(text: str, depth: int = 0) -> list[str]:
     decoded: list[str] = []
     for m in _BASE64_CANDIDATE_RE.finditer(text):
         token = m.group(0)
@@ -156,9 +190,183 @@ def _try_decode_base64_segments(text: str) -> list[str]:
             printable_ratio = sum(1 for ch in s if ch.isprintable() or ch in "\r\n\t") / max(1, len(s))
             if len(s) >= 12 and printable_ratio >= 0.85:
                 decoded.append(s)
+                if depth < 1:
+                    decoded.extend(_try_decode_base64_segments(s, depth + 1))
         except Exception:
             continue
     return decoded
+
+
+@dataclass(frozen=True)
+class TokenCircuitBreakerResult:
+    state: Literal["CLOSED", "HALF_OPEN", "OPEN"]
+    decision: Literal["ALLOW", "BLOCK_BURST", "THROTTLE_WINDOW", "TRIPPED_OPEN"]
+    allowed: bool
+    tokens_in_window: int
+    requested_tokens: int
+    projected_tokens: int
+    remaining_tokens: int
+    utilization_pct: float
+    consecutive_violations: int
+    cooldown_remaining_sec: int
+    reason: str
+
+
+def evaluate_token_circuit_breaker(
+    *,
+    tokens_in_window: int,
+    requested_tokens: int,
+    window_limit_tokens: int = 120000,
+    burst_limit_tokens: int = 16000,
+    consecutive_violations: int = 0,
+    cooldown_remaining_sec: int = 0,
+    max_violations_to_trip: int = 3,
+) -> TokenCircuitBreakerResult:
+    """Deterministic OWASP LLM10 / ASI08 token-rate & burst circuit breaker."""
+    used = max(0, int(tokens_in_window))
+    req = max(0, int(requested_tokens))
+    win_lim = max(1, int(window_limit_tokens))
+    burst_lim = max(1, int(burst_limit_tokens))
+    prior_v = max(0, int(consecutive_violations))
+    cooldown = max(0, int(cooldown_remaining_sec))
+    max_v = max(1, int(max_violations_to_trip))
+
+    if cooldown > 0:
+        util = round(min(100.0, (used / win_lim) * 100.0), 2)
+        return TokenCircuitBreakerResult(
+            state="OPEN",
+            decision="TRIPPED_OPEN",
+            allowed=False,
+            tokens_in_window=used,
+            requested_tokens=req,
+            projected_tokens=used,
+            remaining_tokens=max(0, win_lim - used),
+            utilization_pct=util,
+            consecutive_violations=prior_v,
+            cooldown_remaining_sec=cooldown,
+            reason="CIRCUIT_COOLDOWN_ACTIVE",
+        )
+
+    if req > burst_lim:
+        next_v = prior_v + 1
+        tripped = next_v >= max_v
+        util = round(min(100.0, (used / win_lim) * 100.0), 2)
+        return TokenCircuitBreakerResult(
+            state="OPEN" if tripped else "HALF_OPEN",
+            decision="TRIPPED_OPEN" if tripped else "BLOCK_BURST",
+            allowed=False,
+            tokens_in_window=used,
+            requested_tokens=req,
+            projected_tokens=used,
+            remaining_tokens=max(0, win_lim - used),
+            utilization_pct=util,
+            consecutive_violations=next_v,
+            cooldown_remaining_sec=60 if tripped else 0,
+            reason="SINGLE_CALL_BURST_EXCEEDED",
+        )
+
+    projected = used + req
+    if projected > win_lim:
+        next_v = prior_v + 1
+        tripped = next_v >= max_v
+        util = round(min(100.0, (used / win_lim) * 100.0), 2)
+        return TokenCircuitBreakerResult(
+            state="OPEN" if tripped else "HALF_OPEN",
+            decision="TRIPPED_OPEN" if tripped else "THROTTLE_WINDOW",
+            allowed=False,
+            tokens_in_window=used,
+            requested_tokens=req,
+            projected_tokens=used,
+            remaining_tokens=max(0, win_lim - used),
+            utilization_pct=util,
+            consecutive_violations=next_v,
+            cooldown_remaining_sec=60 if tripped else 0,
+            reason="WINDOW_TOKEN_BUDGET_EXCEEDED",
+        )
+
+    util = round((projected / win_lim) * 100.0, 2)
+    warn = util >= 80.0
+    return TokenCircuitBreakerResult(
+        state="HALF_OPEN" if warn else "CLOSED",
+        decision="ALLOW",
+        allowed=True,
+        tokens_in_window=used,
+        requested_tokens=req,
+        projected_tokens=projected,
+        remaining_tokens=max(0, win_lim - projected),
+        utilization_pct=util,
+        consecutive_violations=0,
+        cooldown_remaining_sec=0,
+        reason="WARNING_HIGH_UTILIZATION" if warn else "WITHIN_BUDGET",
+    )
+
+
+def compute_audit_entry_hash(
+    seq: int,
+    event_type: str,
+    actor: str,
+    decision: str,
+    summary: str,
+    prev_hash: str,
+    timestamp: str,
+) -> str:
+    canonical = f"{seq}|{event_type}|{actor}|{decision}|{summary}|{prev_hash}|{timestamp}"
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def compute_audit_merkle_root(entry_hashes: list[str]) -> str:
+    """Compute binary SHA-256 Merkle root over audit entry hashes with domain separation."""
+    if not entry_hashes:
+        return GENESIS_HASH
+    level = [hashlib.sha256(f"LEAF:{h}".encode("utf-8")).hexdigest() for h in entry_hashes]
+    while len(level) > 1:
+        if len(level) % 2 == 1:
+            level.append(level[-1])
+        next_level: list[str] = []
+        for i in range(0, len(level), 2):
+            combined = f"NODE:{level[i]}:{level[i + 1]}"
+            next_level.append(hashlib.sha256(combined.encode("utf-8")).hexdigest())
+        level = next_level
+    return level[0]
+
+
+def build_merkle_inclusion_proof(entry_hashes: list[str], index: int) -> list[dict[str, str]]:
+    """Build a binary Merkle inclusion proof for the leaf at `index`."""
+    if index < 0 or index >= len(entry_hashes):
+        raise IndexError("Audit entry index out of range")
+    level = [hashlib.sha256(f"LEAF:{h}".encode("utf-8")).hexdigest() for h in entry_hashes]
+    proof: list[dict[str, str]] = []
+    idx = index
+    while len(level) > 1:
+        if len(level) % 2 == 1:
+            level.append(level[-1])
+        if idx % 2 == 0:
+            proof.append({"position": "right", "hash": level[idx + 1]})
+        else:
+            proof.append({"position": "left", "hash": level[idx - 1]})
+        next_level: list[str] = []
+        for i in range(0, len(level), 2):
+            combined = f"NODE:{level[i]}:{level[i + 1]}"
+            next_level.append(hashlib.sha256(combined.encode("utf-8")).hexdigest())
+        level = next_level
+        idx //= 2
+    return proof
+
+
+def verify_merkle_inclusion_proof(
+    entry_hash: str,
+    proof: list[dict[str, str]],
+    merkle_root: str,
+) -> bool:
+    """Verify a leaf entry_hash against a binary Merkle root using its inclusion proof."""
+    cur = hashlib.sha256(f"LEAF:{entry_hash}".encode("utf-8")).hexdigest()
+    for step in proof:
+        sibling = step["hash"]
+        if step["position"] == "left":
+            cur = hashlib.sha256(f"NODE:{sibling}:{cur}".encode("utf-8")).hexdigest()
+        else:
+            cur = hashlib.sha256(f"NODE:{cur}:{sibling}".encode("utf-8")).hexdigest()
+    return cur == merkle_root
 
 
 class TamperEvidentAuditChain:
@@ -208,12 +416,22 @@ class TamperEvidentAuditChain:
         for e in self._entries:
             if e.prev_hash != expected_prev:
                 return False, e.seq
-            canonical = f"{e.seq}|{e.event_type}|{e.actor}|{e.decision}|{e.summary}|{e.prev_hash}|{e.timestamp}"
-            recomputed = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+            recomputed = compute_audit_entry_hash(
+                e.seq, e.event_type, e.actor, e.decision, e.summary, e.prev_hash, e.timestamp
+            )
             if recomputed != e.entry_hash:
                 return False, e.seq
             expected_prev = e.entry_hash
         return True, None
+
+    def merkle_root(self) -> str:
+        return compute_audit_merkle_root([e.entry_hash for e in self._entries])
+
+    def inclusion_proof(self, seq: int) -> list[dict[str, str]]:
+        idx = next((i for i, e in enumerate(self._entries) if e.seq == seq), -1)
+        if idx < 0:
+            raise KeyError(f"Audit sequence {seq} not found")
+        return build_merkle_inclusion_proof([e.entry_hash for e in self._entries], idx)
 
 
 class SentinelFirewallKernel:
@@ -361,7 +579,7 @@ class SentinelFirewallKernel:
                         )
                     )
 
-        # Layer 3: PII & Secret Vault redaction
+        # Layer 3: PII & High-Entropy Secret Vault redaction
         pii_masked = 0
         sanitized = cleaned
         for label, pat, repl in _PII_PATTERNS:
@@ -378,6 +596,26 @@ class SentinelFirewallKernel:
                         mitigation=f"Replaced with format-safe token {repl}.",
                     )
                 )
+
+        entropy_hits: list[str] = []
+        for m in _ENTROPY_CANDIDATE_RE.finditer(sanitized):
+            tok = m.group(0)
+            if is_high_entropy_secret(tok):
+                entropy_hits.append(tok)
+        if entropy_hits:
+            for tok in entropy_hits:
+                sanitized = sanitized.replace(tok, "[REDACTED_HIGH_ENTROPY_SECRET]", 1)
+            pii_masked += len(entropy_hits)
+            findings.append(
+                ThreatFinding(
+                    rule_id="PII-ENTROPY_SECRET",
+                    owasp_code="LLM02 Sensitive Data Disclosure",
+                    severity="MEDIUM",
+                    layer="L3_PII_VAULT",
+                    evidence=f"Masked {len(entropy_hits)} high-entropy secret token(s) (H>=4.2)",
+                    mitigation="Replaced high-entropy credential with [REDACTED_HIGH_ENTROPY_SECRET].",
+                )
+            )
 
         # Layer 4: Cryptographic Context-Boundary Partitioning
         nonce = secrets.token_hex(6)

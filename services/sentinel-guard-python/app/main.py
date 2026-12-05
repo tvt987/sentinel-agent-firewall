@@ -8,7 +8,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app.canary_engine import CanaryDlpEngine, compute_compliance_scorecard
-from app.engine import SentinelFirewallKernel
+from app.engine import SentinelFirewallKernel, evaluate_token_circuit_breaker
 from app.policy_engine import (
     RolePolicy,
     ZeroTrustPolicyEngine,
@@ -96,6 +96,16 @@ class PolicyEvalRequest(BaseModel):
     role_override: RolePolicyOverride | None = None
 
 
+class CircuitBreakerRequest(BaseModel):
+    tokens_in_window: int = Field(default=0, ge=0)
+    requested_tokens: int = Field(..., ge=0)
+    window_limit_tokens: int = Field(default=120000, ge=1)
+    burst_limit_tokens: int = Field(default=16000, ge=1)
+    consecutive_violations: int = Field(default=0, ge=0)
+    cooldown_remaining_sec: int = Field(default=0, ge=0)
+    max_violations_to_trip: int = Field(default=3, ge=1)
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     intact, broken_seq = kernel.audit.verify()
@@ -106,6 +116,7 @@ def health() -> dict[str, Any]:
         "audit_entries": len(kernel.audit.entries()),
         "audit_chain_intact": intact,
         "broken_seq": broken_seq,
+        "audit_merkle_root": kernel.audit.merkle_root(),
         "policy_digest_sha256": compute_policy_digest(policy_engine.bundle),
     }
 
@@ -152,7 +163,22 @@ def audit_verify() -> dict[str, Any]:
         "intact": intact,
         "broken_seq": broken_seq,
         "count": len(kernel.audit.entries()),
+        "merkle_root": kernel.audit.merkle_root(),
     }
+
+
+@app.post("/api/v1/sentinel/circuit-breaker")
+def circuit_breaker_eval(req: CircuitBreakerRequest) -> dict[str, Any]:
+    res = evaluate_token_circuit_breaker(
+        tokens_in_window=req.tokens_in_window,
+        requested_tokens=req.requested_tokens,
+        window_limit_tokens=req.window_limit_tokens,
+        burst_limit_tokens=req.burst_limit_tokens,
+        consecutive_violations=req.consecutive_violations,
+        cooldown_remaining_sec=req.cooldown_remaining_sec,
+        max_violations_to_trip=req.max_violations_to_trip,
+    )
+    return asdict(res)
 
 
 @app.post("/api/v1/sentinel/canary-inject")

@@ -1,16 +1,16 @@
 @import "tailwindcss";
 
 @layer base {
+  /* Rule 12: overflow-x: clip only; ZERO overscroll-behavior: contain on html/body; ZERO global scroll-behavior: smooth */
   html,
   body {
-    overscroll-behavior: contain;
+    overflow-x: clip;
   }
 
   body {
-    font-family: "Syne", system-ui, sans-serif;
-    background-color: #06080b;
-    color: #e8ecef;
-    overflow-x: hidden;
+    font-family: "Space Grotesk", "Segoe UI", system-ui, -apple-system, sans-serif;
+    background-color: #06090e;
+    color: #edf2f7;
   }
 
   button,
@@ -24,9 +24,14 @@
   code,
   pre,
   .font-mono {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
     font-variant-numeric: tabular-nums slashed-zero;
   }
+}
+
+/* Rule 12: overscroll-behavior: contain strictly scoped to inner scrollable containers */
+.scroll-contain {
+  overscroll-behavior: contain;
 }
 
 .studio-transition {
@@ -39,14 +44,14 @@
 
 .cv-auto {
   content-visibility: auto;
-  contain-intrinsic-size: auto 280px;
+  contain-intrinsic-size: auto 320px;
 }
 
-.tactical-grid {
+.norad-grid {
   background-image:
-    linear-gradient(to right, rgba(6, 182, 212, 0.045) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(6, 182, 212, 0.045) 1px, transparent 1px);
-  background-size: 28px 28px;
+    linear-gradient(to right, rgba(16, 185, 129, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(16, 185, 129, 0.04) 1px, transparent 1px);
+  background-size: 32px 32px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -57,5 +62,15 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .no-print {
+    display: none !important;
   }
 }

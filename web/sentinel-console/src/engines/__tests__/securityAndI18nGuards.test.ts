@@ -1,3 +1,4 @@
+// @vitest-environment node
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -35,8 +36,8 @@ function flattenKeys(obj: unknown, prefix = ""): Record<string, string> {
   return out;
 }
 
-describe("Sentinel v3.0 Security, CSP, SAST, Zero-Emoji, Lazy-Split & i18n Guards", () => {
-  it("enforces strict OWASP Content-Security-Policy meta in index.html without unsafe-eval", () => {
+describe("Sentinel Wave 11 Security, CSP, SAST, Zero-Emoji, Zero-CDN, Lazy-Split & i18n Guards", () => {
+  it("enforces strict OWASP Content-Security-Policy meta in index.html without unsafe-eval or external CDN", () => {
     const html = fs.readFileSync(path.join(WEB_ROOT, "index.html"), "utf-8");
     const cspMatch = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i);
     expect(cspMatch).not.toBeNull();
@@ -46,13 +47,13 @@ describe("Sentinel v3.0 Security, CSP, SAST, Zero-Emoji, Lazy-Split & i18n Guard
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("base-uri 'self'");
     expect(csp).not.toContain("unsafe-eval");
-    // Meta CSP must not include frame-ancestors (triggers Chromium warning)
     expect(csp).not.toContain("frame-ancestors");
+    expect(html).not.toMatch(/https?:\/\/(?:fonts\.googleapis|fonts\.gstatic|unpkg|cdn\.jsdelivr|cdnjs)/i);
   });
 
   it("has zero SAST anti-patterns (innerHTML, dangerouslySetInnerHTML, eval, new Function, document.write)", () => {
     const files = collectSourceFiles(SRC_ROOT);
-    expect(files.length).toBeGreaterThanOrEqual(8);
+    expect(files.length).toBeGreaterThanOrEqual(12);
     const forbidden = [
       /\.innerHTML\s*=/,
       /\.outerHTML\s*=/,
@@ -69,18 +70,20 @@ describe("Sentinel v3.0 Security, CSP, SAST, Zero-Emoji, Lazy-Split & i18n Guard
     }
   });
 
-  it("mounts Three.js canvas cleanly with replaceChildren() instead of innerHTML", () => {
-    const threeSrc = fs.readFileSync(path.join(SRC_ROOT, "components", "ZeroTrustPerimeter3D.tsx"), "utf-8");
-    expect(threeSrc).toContain("container.replaceChildren(renderer.domElement)");
-    expect(threeSrc).not.toContain("innerHTML");
+  it("mounts Three.js canvas cleanly with replaceChildren() instead of innerHTML and preserveDrawingBuffer: false", () => {
+    const rtSrc = fs.readFileSync(path.join(SRC_ROOT, "graphics", "studioStageRuntime.ts"), "utf-8");
+    expect(rtSrc).toContain("this.container.replaceChildren(canvas)");
+    expect(rtSrc).toContain("preserveDrawingBuffer: false");
+    expect(rtSrc).not.toContain("innerHTML");
   });
 
-  it("contains zero UI emojis across all frontend source files and index.html", () => {
+  it("contains zero UI emojis and zero backdrop-blur across all frontend source files and index.html", () => {
     const files = [...collectSourceFiles(SRC_ROOT), path.join(WEB_ROOT, "index.html")];
     const emojiRe = /\p{Extended_Pictographic}/u;
     for (const f of files) {
       const text = fs.readFileSync(f, "utf-8");
       expect(emojiRe.test(text), `Emoji detected in ${path.basename(f)}`).toBe(false);
+      expect(text, `Rule 11 backdrop-blur violation in ${path.basename(f)}`).not.toContain("backdrop-blur");
     }
   });
 
@@ -90,35 +93,37 @@ describe("Sentinel v3.0 Security, CSP, SAST, Zero-Emoji, Lazy-Split & i18n Guard
     const enKeys = Object.keys(enFlat).sort();
     const viKeys = Object.keys(viFlat).sort();
 
-    expect(enKeys.length).toBeGreaterThanOrEqual(80);
+    expect(enKeys.length).toBeGreaterThanOrEqual(100);
     expect(viKeys).toEqual(enKeys);
     for (const k of enKeys) {
       expect(enFlat[k].trim().length, `Empty EN value for ${k}`).toBeGreaterThan(0);
       expect(viFlat[k].trim().length, `Empty VI value for ${k}`).toBeGreaterThan(0);
     }
     expect(TRANSLATIONS.en.appTitle).not.toBe(TRANSLATIONS.vi.appTitle);
-    expect(TRANSLATIONS.en.tabs.canary).not.toBe(TRANSLATIONS.vi.tabs.canary);
-    expect(TRANSLATIONS.en.tabs.policy).not.toBe(TRANSLATIONS.vi.tabs.policy);
+    expect(TRANSLATIONS.en.perimeter.cutawayBtn).not.toBe(TRANSLATIONS.vi.perimeter.cutawayBtn);
   });
 
-  it("lazy-loads ZeroTrustPerimeter3D and all 4 secondary tabs with Suspense", () => {
+  it("lazy-loads ZeroTrustPerimeter3D and defers unified WorkbenchDeep chunk cleanly with Suspense", () => {
     const appSrc = fs.readFileSync(path.join(SRC_ROOT, "App.tsx"), "utf-8");
     expect(appSrc).toContain('lazy(() => import("./components/ZeroTrustPerimeter3D"))');
-    expect(appSrc).toContain('lazy(() => import("./components/McpPinningTab"))');
-    expect(appSrc).toContain('lazy(() => import("./components/ApprovalsAuditTab"))');
-    expect(appSrc).toContain('lazy(() => import("./components/CanaryComplianceTab"))');
-    expect(appSrc).toContain('lazy(() => import("./components/PolicySandboxTab"))');
+    expect(appSrc).toContain('lazy(() => import("./components/WorkbenchDeep"))');
+    expect(appSrc).toContain("setMountDeep(true)");
     expect(appSrc).toContain("<Suspense");
   });
 
-  it("configures Vite manualChunks for three and react", () => {
+  it("configures Vite base './', Windows path normalization, and manualChunks for react/three/graphics-aaa/workbench-deep", () => {
     const viteCfg = fs.readFileSync(path.join(WEB_ROOT, "vite.config.ts"), "utf-8");
-    expect(viteCfg).toContain('three: ["three"]');
-    expect(viteCfg).toContain('react: ["react", "react-dom"');
+    expect(viteCfg).toContain('base: "./"');
+    expect(viteCfg).toContain('id.split("\\\\").join("/")');
+    expect(viteCfg).toContain('return "react"');
+    expect(viteCfg).toContain('return "three"');
+    expect(viteCfg).toContain('return "graphics-aaa"');
+    expect(viteCfg).toContain('return "workbench-deep"');
   });
 
-  it("ships OpenAPI 3.1.0 v3.0.0 spec, Dockerfiles, and all 3 Architecture Decision Records", () => {
+  it("ships shared tests/golden_vectors.json, OpenAPI 3.1.0 spec, Dockerfiles, and all 3 ADRs", () => {
     const requiredFiles = [
+      path.join(REPO_ROOT, "tests", "golden_vectors.json"),
       path.join(REPO_ROOT, "openapi", "openapi.yaml"),
       path.join(REPO_ROOT, "services", "sentinel-guard-python", "Dockerfile"),
       path.join(REPO_ROOT, "docker-compose.yml"),

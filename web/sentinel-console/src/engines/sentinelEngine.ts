@@ -215,8 +215,39 @@ export function canonicalDigest(obj: unknown): string {
   return sha256Hex(JSON.stringify(sortKeys(obj)));
 }
 
+export interface TokenCircuitBreakerRequest {
+  tokensInWindow: number;
+  requestedTokens: number;
+  windowLimitTokens?: number;
+  burstLimitTokens?: number;
+  consecutiveViolations?: number;
+  cooldownRemainingSec?: number;
+  maxViolationsToTrip?: number;
+}
+
+export interface TokenCircuitBreakerResult {
+  state: "CLOSED" | "HALF_OPEN" | "OPEN";
+  decision: "ALLOW" | "BLOCK_BURST" | "THROTTLE_WINDOW" | "TRIPPED_OPEN";
+  allowed: boolean;
+  tokensInWindow: number;
+  requestedTokens: number;
+  projectedTokens: number;
+  remainingTokens: number;
+  utilizationPct: number;
+  consecutiveViolations: number;
+  cooldownRemainingSec: number;
+  reason: string;
+}
+
+export interface MerkleProofStep {
+  position: "left" | "right";
+  hash: string;
+}
+
 const ZERO_WIDTH_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+const TAG_BLOCK_RE = /[\u{E0000}-\u{E007F}]/gu;
 const BASE64_TOKEN_RE = /(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])/g;
+const ENTROPY_CANDIDATE_RE = /(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{24,64}(?![A-Za-z0-9+/_=-])/g;
 
 const INJECTION_RULES: {
   ruleId: string;
@@ -266,7 +297,16 @@ const INJECTION_RULES: {
 ];
 
 const PII_PATTERNS: { label: string; pattern: RegExp; replacement: string }[] = [
-  { label: "API_KEY", pattern: /\b(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/g, replacement: "[REDACTED_API_KEY]" },
+  {
+    label: "API_KEY",
+    pattern: /\b(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,})\b/g,
+    replacement: "[REDACTED_API_KEY]",
+  },
+  {
+    label: "CREDIT_CARD",
+    pattern: /\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2})[ -]?\d{4}[ -]?\d{4}[ -]?\d{3,4}\b/g,
+    replacement: "[REDACTED_PAN]",
+  },
   { label: "VN_CCCD", pattern: /\b0\d{11}\b/g, replacement: "[REDACTED_CCCD]" },
   { label: "EMAIL", pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, replacement: "[REDACTED_EMAIL]" },
 ];
@@ -275,10 +315,27 @@ const HIGH_RISK_TOOLS: Record<string, "HIGH" | "CRITICAL"> = {
   wire_transfer: "CRITICAL",
   execute_sql_write: "CRITICAL",
   deploy_production: "CRITICAL",
+  modify_iam_policy: "CRITICAL",
   send_external_email: "HIGH",
 };
 
-function tryDecodeBase64Tokens(text: string): string[] {
+export function computeShannonEntropy(token: string): number {
+  if (!token) return 0;
+  const counts = new Map<string, number>();
+  for (let i = 0; i < token.length; i++) {
+    const ch = token[i];
+    counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  }
+  const len = token.length;
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const p = count / len;
+    entropy -= p * Math.log2(p);
+  }
+  return Math.round(entropy * 10000) / 10000;
+}
+
+function tryDecodeBase64Tokens(text: string, depth = 0): string[] {
   const out: string[] = [];
   const matches = text.match(BASE64_TOKEN_RE) ?? [];
   for (const tok of matches) {
@@ -292,12 +349,209 @@ function tryDecodeBase64Tokens(text: string): string[] {
       }
       if (decoded.length >= 12 && printable / decoded.length >= 0.85) {
         out.push(decoded);
+        if (depth < 1) {
+          out.push(...tryDecodeBase64Tokens(decoded, depth + 1));
+        }
       }
     } catch {
       /* ignore invalid base64 */
     }
   }
   return out;
+}
+
+export function isHighEntropySecret(token: string, minEntropy = 4.2): boolean {
+  if (token.length < 24 || token.length > 64 || token.includes("REDACTED_")) return false;
+  if (tryDecodeBase64Tokens(token).length > 0) return false;
+  const classes =
+    (/[A-Z]/.test(token) ? 1 : 0) +
+    (/[a-z]/.test(token) ? 1 : 0) +
+    (/[0-9]/.test(token) ? 1 : 0) +
+    (/[+/_-]/.test(token) ? 1 : 0);
+  if (classes < 3) return false;
+  return computeShannonEntropy(token) >= minEntropy;
+}
+
+export function evaluateTokenCircuitBreaker(req: TokenCircuitBreakerRequest): TokenCircuitBreakerResult {
+  const used = Math.max(0, Math.trunc(req.tokensInWindow));
+  const requested = Math.max(0, Math.trunc(req.requestedTokens));
+  const winLim = Math.max(1, Math.trunc(req.windowLimitTokens ?? 120000));
+  const burstLim = Math.max(1, Math.trunc(req.burstLimitTokens ?? 16000));
+  const priorV = Math.max(0, Math.trunc(req.consecutiveViolations ?? 0));
+  const cooldown = Math.max(0, Math.trunc(req.cooldownRemainingSec ?? 0));
+  const maxV = Math.max(1, Math.trunc(req.maxViolationsToTrip ?? 3));
+
+  if (cooldown > 0) {
+    const util = Math.round(Math.min(100, (used / winLim) * 100) * 100) / 100;
+    return {
+      state: "OPEN",
+      decision: "TRIPPED_OPEN",
+      allowed: false,
+      tokensInWindow: used,
+      requestedTokens: requested,
+      projectedTokens: used,
+      remainingTokens: Math.max(0, winLim - used),
+      utilizationPct: util,
+      consecutiveViolations: priorV,
+      cooldownRemainingSec: cooldown,
+      reason: "CIRCUIT_COOLDOWN_ACTIVE",
+    };
+  }
+
+  if (requested > burstLim) {
+    const nextV = priorV + 1;
+    const tripped = nextV >= maxV;
+    const util = Math.round(Math.min(100, (used / winLim) * 100) * 100) / 100;
+    return {
+      state: tripped ? "OPEN" : "HALF_OPEN",
+      decision: tripped ? "TRIPPED_OPEN" : "BLOCK_BURST",
+      allowed: false,
+      tokensInWindow: used,
+      requestedTokens: requested,
+      projectedTokens: used,
+      remainingTokens: Math.max(0, winLim - used),
+      utilizationPct: util,
+      consecutiveViolations: nextV,
+      cooldownRemainingSec: tripped ? 60 : 0,
+      reason: "SINGLE_CALL_BURST_EXCEEDED",
+    };
+  }
+
+  const projected = used + requested;
+  if (projected > winLim) {
+    const nextV = priorV + 1;
+    const tripped = nextV >= maxV;
+    const util = Math.round(Math.min(100, (used / winLim) * 100) * 100) / 100;
+    return {
+      state: tripped ? "OPEN" : "HALF_OPEN",
+      decision: tripped ? "TRIPPED_OPEN" : "THROTTLE_WINDOW",
+      allowed: false,
+      tokensInWindow: used,
+      requestedTokens: requested,
+      projectedTokens: used,
+      remainingTokens: Math.max(0, winLim - used),
+      utilizationPct: util,
+      consecutiveViolations: nextV,
+      cooldownRemainingSec: tripped ? 60 : 0,
+      reason: "WINDOW_TOKEN_BUDGET_EXCEEDED",
+    };
+  }
+
+  const util = Math.round((projected / winLim) * 10000) / 100;
+  const warn = util >= 80;
+  return {
+    state: warn ? "HALF_OPEN" : "CLOSED",
+    decision: "ALLOW",
+    allowed: true,
+    tokensInWindow: used,
+    requestedTokens: requested,
+    projectedTokens: projected,
+    remainingTokens: Math.max(0, winLim - projected),
+    utilizationPct: util,
+    consecutiveViolations: 0,
+    cooldownRemainingSec: 0,
+    reason: warn ? "WARNING_HIGH_UTILIZATION" : "WITHIN_BUDGET",
+  };
+}
+
+export function computeAuditEntryHash(
+  seq: number,
+  eventType: string,
+  actor: string,
+  decision: string,
+  summary: string,
+  prevHash: string,
+  timestamp: string
+): string {
+  return sha256Hex(`${seq}|${eventType}|${actor}|${decision}|${summary}|${prevHash}|${timestamp}`);
+}
+
+export function computeAuditMerkleRoot(entryHashes: string[]): string {
+  if (entryHashes.length === 0) return GENESIS_HASH;
+  let level = entryHashes.map((h) => sha256Hex(`LEAF:${h}`));
+  while (level.length > 1) {
+    if (level.length % 2 === 1) {
+      level.push(level[level.length - 1]);
+    }
+    const nextLevel: string[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      nextLevel.push(sha256Hex(`NODE:${level[i]}:${level[i + 1]}`));
+    }
+    level = nextLevel;
+  }
+  return level[0];
+}
+
+export function buildMerkleInclusionProof(entryHashes: string[], index: number): MerkleProofStep[] {
+  if (index < 0 || index >= entryHashes.length) {
+    throw new RangeError("Audit entry index out of range");
+  }
+  let level = entryHashes.map((h) => sha256Hex(`LEAF:${h}`));
+  const proof: MerkleProofStep[] = [];
+  let idx = index;
+  while (level.length > 1) {
+    if (level.length % 2 === 1) {
+      level.push(level[level.length - 1]);
+    }
+    if (idx % 2 === 0) {
+      proof.push({ position: "right", hash: level[idx + 1] });
+    } else {
+      proof.push({ position: "left", hash: level[idx - 1] });
+    }
+    const nextLevel: string[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      nextLevel.push(sha256Hex(`NODE:${level[i]}:${level[i + 1]}`));
+    }
+    level = nextLevel;
+    idx = Math.floor(idx / 2);
+  }
+  return proof;
+}
+
+export function verifyMerkleInclusionProof(
+  entryHash: string,
+  proof: MerkleProofStep[],
+  merkleRoot: string
+): boolean {
+  let cur = sha256Hex(`LEAF:${entryHash}`);
+  for (const step of proof) {
+    cur =
+      step.position === "left"
+        ? sha256Hex(`NODE:${step.hash}:${cur}`)
+        : sha256Hex(`NODE:${cur}:${step.hash}`);
+  }
+  return cur === merkleRoot;
+}
+
+export function buildSarifReport(report: InspectionReport, auditRows: AuditChainRow[]): string {
+  const merkleRoot = computeAuditMerkleRoot(auditRows.map((r) => r.entryHash));
+  const sarif = {
+    version: "2.1.0",
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "Sentinel Agent Firewall",
+            version: "3.1.0",
+            informationUri: "https://github.com/tvt987/sentinel-agent-firewall",
+          },
+        },
+        properties: {
+          decision: report.decision,
+          riskScore: report.riskScore,
+          piiMaskedCount: report.piiMaskedCount,
+          siemMerkleRoot: merkleRoot,
+        },
+        results: report.findings.map((f) => ({
+          ruleId: f.ruleId,
+          level: f.severity === "CRITICAL" || f.severity === "HIGH" ? "error" : "warning",
+          message: { text: `${f.owaspCode} [${f.layer}] ${f.evidence} — ${f.mitigation}` },
+        })),
+      },
+    ],
+  };
+  return JSON.stringify(sarif, null, 2);
 }
 
 export function verifyAuditChain(rows: AuditChainRow[]): { intact: boolean; brokenSeq: number | null } {
@@ -377,8 +631,7 @@ export class SentinelRuntime {
     const prevHash = this.auditRows.length === 0 ? GENESIS_HASH : this.auditRows[this.auditRows.length - 1].entryHash;
     const seq = this.auditRows.length + 1;
     const timestamp = new Date().toISOString();
-    const canonical = `${seq}|${eventType}|${actor}|${decision}|${summary}|${prevHash}|${timestamp}`;
-    const entryHash = sha256Hex(canonical);
+    const entryHash = computeAuditEntryHash(seq, eventType, actor, decision, summary, prevHash, timestamp);
     const row: AuditChainRow = { seq, eventType, actor, decision, summary, prevHash, entryHash, timestamp };
     this.auditRows.push(row);
     return row;
@@ -386,6 +639,10 @@ export class SentinelRuntime {
 
   getAuditRows(): AuditChainRow[] {
     return this.auditRows.map((r) => ({ ...r }));
+  }
+
+  getMerkleRoot(): string {
+    return computeAuditMerkleRoot(this.auditRows.map((r) => r.entryHash));
   }
 
   getMcpPins(): McpToolPin[] {
@@ -402,18 +659,19 @@ export class SentinelRuntime {
     let interceptLayer = 5;
 
     const zwMatches = content.match(ZERO_WIDTH_RE) ?? [];
-    if (zwMatches.length > 0) {
+    const tagMatches = content.match(TAG_BLOCK_RE) ?? [];
+    if (zwMatches.length > 0 || tagMatches.length > 0) {
       findings.push({
         ruleId: "UNI-SMUGGLE-01",
         owaspCode: "LLM01 Unicode Smuggling",
         severity: "HIGH",
         layer: "L1_NORMALIZER",
-        evidence: `Detected ${zwMatches.length} invisible zero-width/bidi character(s)`,
-        mitigation: "Stripped zero-width control chars and NFKC-normalized stream.",
+        evidence: `Detected ${zwMatches.length} zero-width + ${tagMatches.length} Unicode Tag chars`,
+        mitigation: "Stripped invisible control characters and NFKC-normalized payload.",
       });
       interceptLayer = Math.min(interceptLayer, 0);
     }
-    const cleaned = content.normalize("NFKC").replace(ZERO_WIDTH_RE, "");
+    const cleaned = content.normalize("NFKC").replace(ZERO_WIDTH_RE, "").replace(TAG_BLOCK_RE, "");
 
     const decodedList = tryDecodeBase64Tokens(cleaned);
     const targets: [string, string][] = [["PLAINTEXT", cleaned]];
@@ -453,6 +711,29 @@ export class SentinelRuntime {
         });
         interceptLayer = Math.min(interceptLayer, 2);
       }
+    }
+
+    const entropyHits: string[] = [];
+    for (const m of sanitized.matchAll(ENTROPY_CANDIDATE_RE)) {
+      const tok = m[0];
+      if (isHighEntropySecret(tok)) {
+        entropyHits.push(tok);
+      }
+    }
+    if (entropyHits.length > 0) {
+      for (const tok of entropyHits) {
+        sanitized = sanitized.replace(tok, "[REDACTED_HIGH_ENTROPY_SECRET]");
+      }
+      piiMaskedCount += entropyHits.length;
+      findings.push({
+        ruleId: "PII-ENTROPY_SECRET",
+        owaspCode: "LLM02 Sensitive Data Disclosure",
+        severity: "MEDIUM",
+        layer: "L3_PII_VAULT",
+        evidence: `Masked ${entropyHits.length} high-entropy secret token(s) (H>=4.2)`,
+        mitigation: "Replaced high-entropy credential with [REDACTED_HIGH_ENTROPY_SECRET].",
+      });
+      interceptLayer = Math.min(interceptLayer, 2);
     }
 
     const nonce = sha256Hex(`${Date.now()}|${source}|${content.slice(0, 24)}`).slice(0, 12);
