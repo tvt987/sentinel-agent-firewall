@@ -1,7 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
+import { RefreshCw } from "lucide-react";
 import type { FirewallDecision } from "../engines/sentinelEngine";
-import type { TranslationCatalog } from "../i18n/translations";
+import {
+  SENTINEL_ACTIVITY_PHASES,
+  getActivityPhaseSpec,
+  type SentinelActivityPhaseId,
+} from "../engines/sentinelActivityDirector";
+import type { Locale, TranslationCatalog } from "../i18n/translations";
 import { DiagnosticFloodPMREM, ObsidianLabPMREM } from "../graphics/proceduralPmrem";
 import {
   createArchitecturalConcretePbr,
@@ -19,6 +25,7 @@ import {
   createTunnelOpticalDeckMaterial,
   createVaultSectionCutawayMaterial,
 } from "../graphics/firewallShaders";
+import { createLivingSentinelActors } from "../graphics/livingSentinelActors";
 import { StudioStageRuntime, dampValue } from "../graphics/studioStageRuntime";
 
 export type PerimeterCameraPreset = "HERO" | "GATE" | "VAULT" | "TOP";
@@ -38,11 +45,16 @@ export interface ZeroTrustPerimeter3DProps {
   cutawayActive: boolean;
   onToggleCutaway?: () => void;
   labels: TranslationCatalog["perimeter"];
+  locale?: Locale;
   cameraPreset: PerimeterCameraPreset;
   onSelectCameraPreset?: (preset: PerimeterCameraPreset) => void;
   paused?: boolean;
   cameraResetTick?: number;
   onTogglePause?: () => void;
+  activityPhase?: SentinelActivityPhaseId;
+  activityAutoCycle?: boolean;
+  onSelectActivityPhase?: (phase: SentinelActivityPhaseId) => void;
+  onToggleActivityAutoCycle?: () => void;
 }
 
 const GATE_XS = [-5.4, -3.1, -0.8, 1.5, 3.8] as const;
@@ -186,11 +198,16 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
   cutawayActive,
   onToggleCutaway,
   labels,
+  locale = "en",
   cameraPreset,
   onSelectCameraPreset,
   paused = false,
   cameraResetTick = 0,
   onTogglePause,
+  activityPhase = "safe-traffic",
+  activityAutoCycle = true,
+  onSelectActivityPhase,
+  onToggleActivityAutoCycle,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const fpsTextRef = useRef<HTMLSpanElement | null>(null);
@@ -223,6 +240,8 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     paused,
     cameraResetTick,
     labels,
+    activityPhase,
+    locale,
   });
   stateRef.current = {
     decision,
@@ -238,6 +257,8 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     paused,
     cameraResetTick,
     labels,
+    activityPhase,
+    locale,
   };
 
   const buildPickMetadata = (pickId: string): Omit<HoverPinState, "x" | "y"> => {
@@ -245,6 +266,35 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     const blocked = s.decision === "BLOCK" || s.rugPullActive;
     const quarantined = s.decision === "QUARANTINE_APPROVAL";
     const stopIdx = Math.min(4, Math.max(0, s.interceptLayerIndex));
+    const phaseSpec = getActivityPhaseSpec(s.activityPhase);
+
+    if (pickId === "soc-analyst") {
+      return {
+        id: pickId,
+        title: s.labels.socAnalystTitle,
+        status: s.locale === "vi" ? phaseSpec.statusBadgeVi : phaseSpec.statusBadgeEn,
+        detail: `${phaseSpec.consoleHeadline} · ${phaseSpec.consoleSubline}`,
+        tone:
+          s.activityPhase === "prompt-attack"
+            ? "crimson"
+            : s.activityPhase === "pii-redact"
+              ? "amber"
+              : "emerald",
+      };
+    }
+
+    if (pickId === "interceptor-turret") {
+      const firing = s.activityPhase === "prompt-attack" || blocked;
+      return {
+        id: pickId,
+        title: s.labels.interceptorTurretTitle,
+        status: firing ? "CYAN BEAM LOCK" : "ARMED PATROL",
+        detail: firing
+          ? "Dual emerald turrets neutralizing crimson jailbreak probes mid-flight"
+          : "Autonomous policy interceptors tracking tunnel corridor",
+        tone: firing ? "crimson" : "emerald",
+      };
+    }
 
     if (pickId.startsWith("gate-")) {
       const idx = Number(pickId.slice(5));
@@ -280,8 +330,8 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         title: s.labels.quarantineChamber,
         status: blocked ? "CONTAINMENT ACTIVE" : "STANDBY",
         detail: blocked
-          ? `Deflected payload isolated · Risk ${s.riskScore}/100`
-          : "Air-gapped blast bay awaiting intercepted packets",
+          ? `Amber quarantine prism isolating deflected payload · Risk ${s.riskScore}/100`
+          : "Air-gapped amber quarantine prism awaiting intercepted payloads",
         tone: blocked ? "crimson" : "amber",
       };
     }
@@ -295,7 +345,9 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
           ? "SHIELDED"
           : quarantined
             ? "PENDING HITL"
-            : "NOMINAL",
+            : s.activityPhase === "zero-leak-lock"
+              ? "ZERO-LEAK 100%"
+              : "NOMINAL",
       detail: s.rugPullActive
         ? "MCP SHA-256 Rug-Pull isolated · Tools quarantined"
         : `Verdict ${s.decision} · CB ${s.circuitBreakerState}`,
@@ -309,21 +361,31 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
       const fresh = buildPickMetadata(prev.id);
       return { ...prev, ...fresh };
     });
-  }, [decision, interceptLayerIndex, riskScore, piiMaskedCount, rugPullActive, circuitBreakerState, labels]);
+  }, [
+    decision,
+    interceptLayerIndex,
+    riskScore,
+    piiMaskedCount,
+    rugPullActive,
+    circuitBreakerState,
+    labels,
+    activityPhase,
+    locale,
+  ]);
 
   useEffect(() => {
     const container = hostRef.current;
     if (!container) return;
 
     const scene = new THREE.Scene();
-    const fog = new THREE.FogExp2(0x060a10, 0.022);
+    const fog = new THREE.FogExp2(0x060a10, 0.02);
     scene.fog = fog;
 
     const width = Math.max(1, container.clientWidth || 960);
     const height = Math.max(1, container.clientHeight || 620);
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.15, 110);
-    camera.position.set(-1.75, 2.75, 13.0);
-    camera.lookAt(-0.1, 0.08, -0.35);
+    camera.position.set(-1.25, 2.85, 13.85);
+    camera.lookAt(-0.05, -0.02, -0.15);
 
     let runtime: StudioStageRuntime;
     try {
@@ -611,6 +673,7 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
       qArmorHoodMat,
     );
     qArmorHood.position.y = 0.34;
+    qArmorHood.rotation.y = Math.PI;
     qArmorHood.userData.pickId = "quarantine-bay";
     quarantineGroup.add(qArmorHood);
 
@@ -831,6 +894,21 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     const sparkInstanced = new THREE.InstancedMesh(sparkGeo, sparkMat, sparkCount);
     scene.add(sparkInstanced);
 
+    // 12. Wave 18 Living World Actors (SOC Analyst + Console, Interceptor Turrets + Cyan Beams,
+    //     Crimson Jagged Attacker Probes, Amber Quarantine Prism, Verified Safe Tokens,
+    //     Amber DLP Scanner Ring, and Emerald Integrity Shield Dome — emissive + IBL lighting only!)
+    const livingActors = createLivingSentinelActors({
+      scene,
+      registry,
+      materials: {
+        carbonMat,
+        titaniumMat,
+        goldMat,
+        obsidianMat,
+      },
+      pickableTargets,
+    });
+
     const canvas = runtime.renderer.domElement;
     let lastHoverId: string | null = null;
 
@@ -944,9 +1022,9 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     let lastResetTick = stateRef.current.cameraResetTick;
     let lastCutawayState = stateRef.current.cutawayActive;
 
-    const camTargetPos = new THREE.Vector3(-1.75, 2.75, 13.0);
-    const camTargetLook = new THREE.Vector3(-0.1, 0.08, -0.35);
-    const currentLook = new THREE.Vector3(-0.1, 0.08, -0.35);
+    const camTargetPos = new THREE.Vector3(-1.25, 2.85, 13.85);
+    const camTargetLook = new THREE.Vector3(-0.05, -0.02, -0.15);
+    const currentLook = new THREE.Vector3(-0.05, -0.02, -0.15);
 
     runtime.start((dt, _elapsed, scratch) => {
       const s = stateRef.current;
@@ -1158,6 +1236,14 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
       }
       shardInstanced.instanceMatrix.needsUpdate = true;
 
+      livingActors.update({
+        dt,
+        elapsedSec: t,
+        phase: s.activityPhase,
+        floodBlend,
+        rugPullActive: s.rugPullActive,
+      });
+
       const orb = orbitRef.current;
       orb.yaw = dampValue(orb.yaw, orb.targetYaw, 8.0, dt);
       orb.pitch = dampValue(orb.pitch, orb.targetPitch, 8.0, dt);
@@ -1180,8 +1266,8 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         basePos = [0.2, 11.2, 4.5];
         baseLook = [0.2, -0.45, -0.65];
       } else {
-        basePos = [-1.75, 2.75, 13.0];
-        baseLook = [-0.1, 0.08, -0.35];
+        basePos = [-1.25, 2.85, 13.85];
+        baseLook = [-0.05, -0.02, -0.15];
       }
 
       const relX = basePos[0] - baseLook[0];
@@ -1372,16 +1458,96 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         </div>
       )}
 
-      {/* Bottom Interactive 5-Gate Strip + Rule 12 Scroll Hint */}
+      {/* Bottom AI Firewall Living Defense Bar + 5-Gate Strip */}
       <div className="pointer-events-auto absolute bottom-2.5 left-3 right-3 flex flex-col gap-1.5 font-mono">
-        <div className="flex items-center justify-between text-[9px] text-slate-400">
-          <span className="border border-white/10 bg-[#070B11]/88 px-2 py-0.5 text-slate-300">
-            {labels.clickHint}
-          </span>
-          <span className="hidden border border-white/10 bg-[#070B11]/88 px-2 py-0.5 text-slate-300 sm:inline">
-            {labels.zoomHint}
-          </span>
+        {/* Compact AI Firewall Living Defense Bar */}
+        <div
+          data-testid="living-defense-bar"
+          className="flex flex-col gap-1.5 border border-emerald-500/35 bg-[#070B11]/94 px-2 py-1.5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 items-center justify-between gap-2 sm:justify-start">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  activityPhase === "prompt-attack"
+                    ? "bg-rose-400"
+                    : activityPhase === "pii-redact"
+                      ? "bg-amber-400"
+                      : activityPhase === "zero-leak-lock"
+                        ? "bg-cyan-300"
+                        : "bg-emerald-400"
+                }`}
+              />
+              <span className="truncate text-[9px] font-bold uppercase tracking-wider text-emerald-300">
+                {labels.livingDefenseTitle}
+              </span>
+            </div>
+            {onToggleActivityAutoCycle && (
+              <button
+                type="button"
+                data-testid="living-autocycle-btn"
+                onClick={onToggleActivityAutoCycle}
+                aria-pressed={activityAutoCycle}
+                className={`inline-flex shrink-0 items-center gap-1 border px-1.5 py-0.5 text-[9px] font-bold studio-transition sm:hidden ${
+                  activityAutoCycle
+                    ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200"
+                    : "border-white/20 bg-[#0B111A] text-slate-300 hover:border-emerald-400/50"
+                }`}
+              >
+                <RefreshCw className="h-2.5 w-2.5" />
+                {activityAutoCycle ? labels.autoCycleOn : labels.autoCycleOff}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 sm:flex sm:flex-wrap sm:items-center sm:justify-end">
+            {SENTINEL_ACTIVITY_PHASES.map((spec) => {
+              const isActive = activityPhase === spec.id;
+              const phaseLabel = locale === "vi" ? spec.labelVi : spec.labelEn;
+              const activeStyles =
+                spec.accentTone === "crimson"
+                  ? "border-rose-400 bg-[#2C0B14]/95 text-rose-100"
+                  : spec.accentTone === "amber"
+                    ? "border-amber-400 bg-[#2A1C07]/95 text-amber-100"
+                    : spec.accentTone === "cyan"
+                      ? "border-cyan-400 bg-[#072630]/95 text-cyan-100"
+                      : "border-emerald-400 bg-[#082920]/95 text-emerald-100";
+              return (
+                <button
+                  key={spec.id}
+                  type="button"
+                  data-testid={`living-phase-${spec.id}`}
+                  aria-pressed={isActive}
+                  onClick={() => onSelectActivityPhase?.(spec.id)}
+                  className={`border px-2 py-1 text-center text-[9px] font-bold studio-transition ${
+                    isActive
+                      ? activeStyles
+                      : "border-white/15 bg-[#0A1018]/92 text-slate-300 hover:border-emerald-400/50 hover:text-white"
+                  }`}
+                >
+                  {spec.stepNumber}. {phaseLabel}
+                </button>
+              );
+            })}
+            {onToggleActivityAutoCycle && (
+              <button
+                type="button"
+                data-testid="living-autocycle-desktop-btn"
+                onClick={onToggleActivityAutoCycle}
+                aria-pressed={activityAutoCycle}
+                className={`hidden shrink-0 items-center gap-1 border px-2 py-1 text-[9px] font-bold studio-transition sm:inline-flex ${
+                  activityAutoCycle
+                    ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200"
+                    : "border-white/20 bg-[#0A1018]/92 text-slate-300 hover:border-emerald-400/50"
+                }`}
+              >
+                <RefreshCw className="h-2.5 w-2.5" />
+                {activityAutoCycle ? labels.autoCycleOn : labels.autoCycleOff}
+              </button>
+            )}
+          </div>
         </div>
+
         <div className="grid grid-cols-5 gap-1.5 text-[9px]">
           {labels.layers.map((lbl, idx) => {
             const isCatch =
@@ -1394,7 +1560,7 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
                 type="button"
                 data-testid={`gate-chip-${idx}`}
                 onClick={() => onSelectGate?.(isSelected ? null : idx)}
-                className={`border px-1.5 py-1.5 text-center font-semibold studio-transition ${
+                className={`border px-1.5 py-1 text-center font-semibold studio-transition ${
                   isCatch
                     ? decision === "QUARANTINE_APPROVAL"
                       ? "border-amber-400 bg-[#2B1D08]/92 text-amber-200"

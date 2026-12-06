@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   CheckCircle2,
   Fingerprint,
   Globe,
@@ -20,6 +21,16 @@ import {
   type McpToolPin,
   type TokenCircuitBreakerResult,
 } from "./engines/sentinelEngine";
+import {
+  advanceActivityDirector,
+  createActivityDirectorState,
+  getActivityPhaseSpec,
+  inferActivityPhaseFromInspection,
+  selectActivityPhase,
+  toggleActivityAutoCycle,
+  type SentinelActivityDirectorState,
+  type SentinelActivityPhaseId,
+} from "./engines/sentinelActivityDirector";
 import { TRANSLATIONS, type Locale } from "./i18n/translations";
 
 import type { PerimeterCameraPreset, StageLightingMode } from "./components/ZeroTrustPerimeter3D";
@@ -27,6 +38,7 @@ import type { WorkbenchTabKey } from "./components/WorkbenchDeep";
 
 const ZeroTrustPerimeter3D = lazy(() => import("./components/ZeroTrustPerimeter3D"));
 const WorkbenchDeep = lazy(() => import("./components/WorkbenchDeep"));
+const ProjectDocsDrawer = lazy(() => import("./components/ProjectDocsDrawer"));
 
 export default function App() {
   const runtimeRef = useRef(new SentinelRuntime());
@@ -42,18 +54,29 @@ export default function App() {
   const [stagePaused, setStagePaused] = useState(false);
   const [cameraResetTick, setCameraResetTick] = useState(0);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
+  const docsOpenRef = useRef(false);
+  docsOpenRef.current = docsOpen;
 
-  const [selectedPresetId, setSelectedPresetId] = useState(ATTACK_PRESETS[0].id);
-  const [payloadText, setPayloadText] = useState(ATTACK_PRESETS[0].payload);
-  const [sourceTag, setSourceTag] = useState(ATTACK_PRESETS[0].source);
-  const [requestedTool, setRequestedTool] = useState<string>(ATTACK_PRESETS[0].requestedTool ?? "");
+  const initialSafePreset =
+    ATTACK_PRESETS.find((x) => x.id === "benign-clean") ?? ATTACK_PRESETS[0];
+
+  const [activityState, setActivityState] = useState<SentinelActivityDirectorState>(() =>
+    createActivityDirectorState("safe-traffic", { autoCycle: true, phaseDurationSec: 8.0 })
+  );
+  const lastSyncedPhaseRef = useRef<SentinelActivityPhaseId>("safe-traffic");
+
+  const [selectedPresetId, setSelectedPresetId] = useState(initialSafePreset.id);
+  const [payloadText, setPayloadText] = useState(initialSafePreset.payload);
+  const [sourceTag, setSourceTag] = useState(initialSafePreset.source);
+  const [requestedTool, setRequestedTool] = useState<string>(initialSafePreset.requestedTool ?? "");
 
   const [report, setReport] = useState<InspectionReport>(() =>
-    runtimeRef.current.inspect(ATTACK_PRESETS[0].payload, ATTACK_PRESETS[0].source)
+    runtimeRef.current.inspect(initialSafePreset.payload, initialSafePreset.source)
   );
   const [inspectionStats, setInspectionStats] = useState(() => ({
     total: 1,
-    blocked: 1,
+    blocked: 0,
   }));
 
   const [breakerResult, setBreakerResult] = useState<TokenCircuitBreakerResult>(() =>
@@ -96,6 +119,55 @@ export default function App() {
     setAuditRows(runtimeRef.current.getAuditRows());
   };
 
+  const applyPhaseInspection = (phaseId: SentinelActivityPhaseId) => {
+    const spec = getActivityPhaseSpec(phaseId);
+    const preset = ATTACK_PRESETS.find((x) => x.id === spec.presetId) ?? ATTACK_PRESETS[0];
+    lastSyncedPhaseRef.current = phaseId;
+    setSelectedPresetId(preset.id);
+    setPayloadText(preset.payload);
+    setSourceTag(preset.source);
+    setRequestedTool(preset.requestedTool ?? "");
+    const res = runtimeRef.current.inspect(preset.payload, preset.source, preset.requestedTool);
+    setReport(res);
+    setSelectedGateIndex(
+      phaseId === "prompt-attack" ? Math.min(4, res.interceptLayerIndex) : null
+    );
+    setInspectionStats((prev) => ({
+      total: prev.total + 1,
+      blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
+    }));
+    setBannerOverride(
+      locale === "vi"
+        ? `[${spec.stepNumber}/4 ${spec.labelVi}] ${spec.summaryVi}`
+        : `[${spec.stepNumber}/4 ${spec.labelEn}] ${spec.summaryEn}`
+    );
+    refreshAll();
+  };
+
+  // Auto-cycle Living World phases on a low-overhead 500ms tick (zero rAF React setState!)
+  useEffect(() => {
+    if (!activityState.autoCycle || stagePaused) return;
+    const id = setInterval(() => {
+      setActivityState((prev) => advanceActivityDirector(prev, 0.5));
+    }, 500);
+    return () => clearInterval(id);
+  }, [activityState.autoCycle, stagePaused]);
+
+  useEffect(() => {
+    if (lastSyncedPhaseRef.current !== activityState.activePhase) {
+      applyPhaseInspection(activityState.activePhase);
+    }
+  }, [activityState.activePhase]);
+
+  const handleSelectActivityPhase = (phaseId: SentinelActivityPhaseId) => {
+    setActivityState((prev) => selectActivityPhase(prev, phaseId));
+    applyPhaseInspection(phaseId);
+  };
+
+  const handleToggleActivityAutoCycle = () => {
+    setActivityState((prev) => toggleActivityAutoCycle(prev));
+  };
+
   const handleSelectPreset = (presetId: string) => {
     const p = ATTACK_PRESETS.find((x) => x.id === presetId);
     if (!p) return;
@@ -106,6 +178,13 @@ export default function App() {
     const res = runtimeRef.current.inspect(p.payload, p.source, p.requestedTool);
     setReport(res);
     setSelectedGateIndex(res.interceptLayerIndex <= 4 ? res.interceptLayerIndex : null);
+    const inferredPhase = inferActivityPhaseFromInspection(
+      res.decision,
+      res.piiMaskedCount,
+      rugPullActive
+    );
+    lastSyncedPhaseRef.current = inferredPhase;
+    setActivityState((prev) => selectActivityPhase(prev, inferredPhase));
     setInspectionStats((prev) => ({
       total: prev.total + 1,
       blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
@@ -122,6 +201,13 @@ export default function App() {
     const res = runtimeRef.current.inspect(payloadText, sourceTag, requestedTool || undefined);
     setReport(res);
     setSelectedGateIndex(res.interceptLayerIndex <= 4 ? res.interceptLayerIndex : null);
+    const inferredPhase = inferActivityPhaseFromInspection(
+      res.decision,
+      res.piiMaskedCount,
+      rugPullActive
+    );
+    lastSyncedPhaseRef.current = inferredPhase;
+    setActivityState((prev) => selectActivityPhase(prev, inferredPhase));
     setInspectionStats((prev) => ({
       total: prev.total + 1,
       blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
@@ -269,13 +355,15 @@ export default function App() {
 
   const handleReset = () => {
     runtimeRef.current.reset();
-    const res = runtimeRef.current.inspect(ATTACK_PRESETS[0].payload, ATTACK_PRESETS[0].source);
+    const res = runtimeRef.current.inspect(initialSafePreset.payload, initialSafePreset.source);
     setReport(res);
-    setSelectedPresetId(ATTACK_PRESETS[0].id);
-    setPayloadText(ATTACK_PRESETS[0].payload);
-    setSourceTag(ATTACK_PRESETS[0].source);
-    setRequestedTool(ATTACK_PRESETS[0].requestedTool ?? "");
-    setInspectionStats({ total: 1, blocked: 1 });
+    setSelectedPresetId(initialSafePreset.id);
+    setPayloadText(initialSafePreset.payload);
+    setSourceTag(initialSafePreset.source);
+    setRequestedTool(initialSafePreset.requestedTool ?? "");
+    lastSyncedPhaseRef.current = "safe-traffic";
+    setActivityState(createActivityDirectorState("safe-traffic", { autoCycle: true, phaseDurationSec: 8.0 }));
+    setInspectionStats({ total: 1, blocked: 0 });
     setSelectedGateIndex(null);
     setLightingMode("norad");
     setCutawayActive(false);
@@ -314,6 +402,10 @@ export default function App() {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (docsOpenRef.current) {
+        if (e.key === "Escape") setDocsOpen(false);
+        return;
+      }
 
       if (e.key >= "1" && e.key <= "5") {
         const nextTab = TAB_ORDER[Number(e.key) - 1];
@@ -390,6 +482,16 @@ export default function App() {
             </span>
             <button
               type="button"
+              onClick={() => setDocsOpen(true)}
+              data-testid="project-docs-launcher"
+              aria-haspopup="dialog"
+              aria-expanded={docsOpen}
+              className="inline-flex items-center gap-1 border border-cyan-400/55 bg-cyan-500/15 px-2 py-1 font-bold text-cyan-200 studio-transition hover:bg-cyan-500/25"
+            >
+              <BookOpen className="h-3 w-3" /> {t.docsBtn}
+            </button>
+            <button
+              type="button"
               onClick={toggleLocale}
               data-testid="lang-toggle"
               className="inline-flex items-center gap-1 border border-emerald-400/50 bg-emerald-500/15 px-2 py-1 font-bold text-emerald-200 hover:bg-emerald-500/25"
@@ -443,11 +545,16 @@ export default function App() {
                 cutawayActive={cutawayActive}
                 onToggleCutaway={() => setCutawayActive((c) => !c)}
                 labels={t.perimeter}
+                locale={locale}
                 cameraPreset={cameraPreset}
                 onSelectCameraPreset={handleSelectCameraPreset}
                 paused={stagePaused}
                 cameraResetTick={cameraResetTick}
                 onTogglePause={() => setStagePaused((p) => !p)}
+                activityPhase={activityState.activePhase}
+                activityAutoCycle={activityState.autoCycle}
+                onSelectActivityPhase={handleSelectActivityPhase}
+                onToggleActivityAutoCycle={handleToggleActivityAutoCycle}
               />
             </Suspense>
           </div>
@@ -703,6 +810,16 @@ export default function App() {
             </div>
           </div>
         </aside>
+      )}
+
+      {docsOpen && (
+        <Suspense fallback={null}>
+          <ProjectDocsDrawer
+            open={docsOpen}
+            onClose={() => setDocsOpen(false)}
+            locale={locale}
+          />
+        </Suspense>
       )}
     </div>
   );

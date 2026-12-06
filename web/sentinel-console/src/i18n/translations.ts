@@ -9,6 +9,7 @@ export interface TranslationCatalog {
   mcpQuarantined: string;
   siemOk: string;
   siemBroken: string;
+  docsBtn: string;
   resetBtn: string;
   langLabel: string;
   tabs: {
@@ -87,6 +88,11 @@ export interface TranslationCatalog {
     zoomHint: string;
     quarantineChamber: string;
     llmCoreVault: string;
+    livingDefenseTitle: string;
+    autoCycleOn: string;
+    autoCycleOff: string;
+    socAnalystTitle: string;
+    interceptorTurretTitle: string;
   };
   redteam: {
     envelopeTitle: string;
@@ -205,6 +211,7 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
     mcpQuarantined: "MCP QUARANTINED",
     siemOk: "MERKLE SIEM OK",
     siemBroken: "SIEM BROKEN @",
+    docsBtn: "DOCS",
     resetBtn: "RESET",
     langLabel: "VI",
     tabs: {
@@ -294,6 +301,11 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
       zoomHint: "Ctrl+Scroll Zoom · Wheel Scrolls Page",
       quarantineChamber: "QUARANTINE CHAMBER",
       llmCoreVault: "ARMORED LLM CORE VAULT",
+      livingDefenseTitle: "AI FIREWALL LIVING DEFENSE",
+      autoCycleOn: "Auto: ON",
+      autoCycleOff: "Auto: OFF",
+      socAnalystTitle: "AI SOC ANALYST & CONSOLE",
+      interceptorTurretTitle: "POLICY INTERCEPTOR TURRET",
     },
     redteam: {
       envelopeTitle: "L4 NONCE CONTEXT ENVELOPE",
@@ -413,6 +425,7 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
     mcpQuarantined: "CÁCH LY MCP",
     siemOk: "MERKLE SIEM OK",
     siemBroken: "ĐỨT CHUỖI @",
+    docsBtn: "TÀI LIỆU",
     resetBtn: "ĐẶT LẠI",
     langLabel: "EN",
     tabs: {
@@ -502,6 +515,11 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
       zoomHint: "Ctrl+Cuộn để Zoom · Cuộn để lướt trang",
       quarantineChamber: "BUỒNG CÁCH LY ĐỘC HẠI",
       llmCoreVault: "KÉT LÕI LLM BỌC GIÁP",
+      livingDefenseTitle: "PHÒNG THỦ AI TRỰC QUAN",
+      autoCycleOn: "Tự động: BẬT",
+      autoCycleOff: "Tự động: TẮT",
+      socAnalystTitle: "CHUYÊN GIA SOC & BÀN CHỈ HUY",
+      interceptorTurretTitle: "THÁP PHÁO ĐÁNH CHẶN CHÍNH SÁCH",
     },
     redteam: {
       envelopeTitle: "PHONG BÌ CÁCH LY NONCE L4",
