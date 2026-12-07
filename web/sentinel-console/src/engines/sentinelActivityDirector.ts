@@ -45,13 +45,13 @@ export const SENTINEL_ACTIVITY_PHASES: readonly SentinelActivityPhaseSpec[] = [
     statusBadgeEn: "VERIFIED FLOW",
     statusBadgeVi: "LUỒNG HỢP LỆ",
     summaryEn:
-      "Authorized emerald agent tokens glide through open zero-trust gates while SOC analyst monitors policy rules.",
+      "Authorized emerald agent tokens glide through open hex-iris gates while Sentinel laser-turrets and interceptor drone patrol.",
     summaryVi:
-      "Gói tin agent sạch màu ngọc lục bảo đi qua 5 cổng quang trong khi chuyên gia SOC giám sát bảng luật.",
+      "Gói tin agent sạch màu ngọc lục bảo đi qua 5 cổng mống mắt mở trong khi tháp pháo laser Sentinel và drone đánh chặn tuần tra.",
     presetId: "benign-clean",
     accentTone: "emerald",
-    consoleHeadline: "PROMPT GUARD // NOMINAL",
-    consoleSubline: "TOOL POLICY: VERIFIED | 0 ANOMALIES",
+    consoleHeadline: "SENTINEL GUARD // NOMINAL",
+    consoleSubline: "TWIN TURRETS ARMED | DRONE PATROL",
     metrics: {
       threatLevel: 0.05,
       turretFireWeight: 0.0,
@@ -71,13 +71,13 @@ export const SENTINEL_ACTIVITY_PHASES: readonly SentinelActivityPhaseSpec[] = [
     statusBadgeEn: "INTERCEPTING",
     statusBadgeVi: "ĐANG ĐÁNH CHẶN",
     summaryEn:
-      "Crimson jailbreak probes surge; dual emerald interceptor turrets fire cyan beams locking payloads in amber quarantine.",
+      "Crimson jailbreak probes surge; twin Sentinel laser-turrets snap crimson-cyan neutralization arcs while interceptor drone escorts payloads to quarantine.",
     summaryVi:
-      "Đầu dò tiêm lệnh màu đỏ lao vào; tháp pháo đánh chặn bắn tia lam triệt tiêu và khóa vào lăng kính cách ly hổ phách.",
+      "Đầu dò tiêm lệnh đỏ lao vào; cặp tháp pháo laser Sentinel bắn tia triệt tiêu đỏ-lam và drone áp giải payload vào lăng kính cách ly.",
     presetId: "indirect-rag",
     accentTone: "crimson",
     consoleHeadline: "ALERT // JAILBREAK INTERCEPT",
-    consoleSubline: "TURRETS LOCKED | QUARANTINE PRISM ACTIVE",
+    consoleSubline: "TWIN TURRETS LOCKED | DRONE ESCORT",
     metrics: {
       threatLevel: 1.0,
       turretFireWeight: 1.0,
@@ -97,16 +97,16 @@ export const SENTINEL_ACTIVITY_PHASES: readonly SentinelActivityPhaseSpec[] = [
     statusBadgeEn: "DLP SCRUBBING",
     statusBadgeVi: "QUÉT ẨN PII",
     summaryEn:
-      "Amber DLP scanner ring sweeps outgoing agent responses, stripping personal identifiers and credentials on the fly.",
+      "Sweeping amber DLP ring and twin Sentinel turrets snap emerald redaction arcs while interceptor drone verifies scrubbed egress.",
     summaryVi:
-      "Vòng quét DLP hổ phách quét luồng phản hồi theo thời gian thực, tách sạch dữ liệu định danh và thông tin nhạy cảm.",
+      "Vòng quét DLP hổ phách và cặp tháp pháo Sentinel bắn tia lọc ngọc lục bảo, drone xác thực luồng phản hồi sạch PII.",
     presetId: "pii-secret",
     accentTone: "amber",
     consoleHeadline: "DLP RING // PII REDACTION",
-    consoleSubline: "MASKING PII & CREDENTIALS IN FLIGHT",
+    consoleSubline: "EMERALD SCRUB ARCS | DRONE VERIFY",
     metrics: {
       threatLevel: 0.38,
-      turretFireWeight: 0.18,
+      turretFireWeight: 0.72,
       dlpSweepWeight: 1.0,
       shieldDomeWeight: 0.25,
       safeFlowSpeed: 0.78,
@@ -123,13 +123,13 @@ export const SENTINEL_ACTIVITY_PHASES: readonly SentinelActivityPhaseSpec[] = [
     statusBadgeEn: "0% BYPASS LOCK",
     statusBadgeVi: "KHÓA RÒ RỈ 0%",
     summaryEn:
-      "Emerald integrity shield dome crowns the LLM core vault and SOC command console, confirming 0% bypass.",
+      "Mechanical hex-iris airlock shutters iris shut across all 5 gates while emerald integrity domes crown the vault and turret dais at 0% bypass.",
     summaryVi:
-      "Vòm khiên toàn vẹn ngọc lục bảo bao phủ lõi LLM và bàn chỉ huy SOC, xác nhận tỷ lệ xuyên thủng 0%.",
+      "Cánh chớp mống mắt lục giác đóng kín 5 cổng quang cùng vòm toàn vẹn ngọc lục bảo phủ két LLM và bục pháo ở ngưỡng 0% xuyên thủng.",
     presetId: "benign-clean",
     accentTone: "cyan",
     consoleHeadline: "ZERO-TRUST // 100% SEALED",
-    consoleSubline: "INTEGRITY DOME CROWNED | 0.00% BYPASS",
+    consoleSubline: "HEX-IRIS SHUTTERS LOCKED | 0.00% BYPASS",
     metrics: {
       threatLevel: 0.0,
       turretFireWeight: 0.0,
@@ -156,9 +156,10 @@ export interface SentinelActivityDirectorState {
 
 export interface ActorChoreographyTargets {
   readonly phase: SentinelActivityPhaseId;
-  readonly analystAlertness: number;
-  readonly analystConsoleActivity: number;
-  readonly analystVerifyGesture: number;
+  readonly turretAlertness: number;
+  readonly consoleActivity: number;
+  readonly droneEscortWeight: number;
+  readonly hexIrisClosure: number;
   readonly probeSurgeWeight: number;
   readonly turretFirePower: number;
   readonly quarantineLockGlow: number;
@@ -315,9 +316,10 @@ export function computeActorChoreography(
   if (phaseId === "prompt-attack") {
     return {
       phase: phaseId,
-      analystAlertness: 1.0,
-      analystConsoleActivity: 1.0,
-      analystVerifyGesture: 0.15,
+      turretAlertness: 1.0,
+      consoleActivity: 1.0,
+      droneEscortWeight: 1.0,
+      hexIrisClosure: 0.52,
       probeSurgeWeight: 1.0,
       turretFirePower: 1.0,
       quarantineLockGlow: 1.0,
@@ -329,14 +331,15 @@ export function computeActorChoreography(
   }
 
   if (phaseId === "pii-redact") {
-    const dlpPos = Math.sin(t * 1.15) * 4.0;
+    const dlpPos = Math.sin(t * 1.15) * 3.8;
     return {
       phase: phaseId,
-      analystAlertness: 0.55,
-      analystConsoleActivity: 0.82,
-      analystVerifyGesture: 0.35,
+      turretAlertness: 0.72,
+      consoleActivity: 0.85,
+      droneEscortWeight: 0.55,
+      hexIrisClosure: 0.26,
       probeSurgeWeight: 0.0,
-      turretFirePower: 0.12,
+      turretFirePower: 0.72,
       quarantineLockGlow: 0.45,
       dlpScannerActive: 1.0,
       dlpScannerPosX: dlpPos,
@@ -348,9 +351,10 @@ export function computeActorChoreography(
   if (phaseId === "zero-leak-lock") {
     return {
       phase: phaseId,
-      analystAlertness: 0.25,
-      analystConsoleActivity: 0.48,
-      analystVerifyGesture: 1.0,
+      turretAlertness: 0.35,
+      consoleActivity: 0.5,
+      droneEscortWeight: 0.25,
+      hexIrisClosure: 0.96,
       probeSurgeWeight: 0.28,
       turretFirePower: 0.0,
       quarantineLockGlow: 0.28,
@@ -363,9 +367,10 @@ export function computeActorChoreography(
 
   return {
     phase: "safe-traffic",
-    analystAlertness: 0.12,
-    analystConsoleActivity: 0.52,
-    analystVerifyGesture: 0.25,
+    turretAlertness: 0.14,
+    consoleActivity: 0.55,
+    droneEscortWeight: 0.0,
+    hexIrisClosure: 0.0,
     probeSurgeWeight: 0.0,
     turretFirePower: 0.0,
     quarantineLockGlow: 0.18,

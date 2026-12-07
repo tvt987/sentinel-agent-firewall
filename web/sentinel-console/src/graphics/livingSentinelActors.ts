@@ -18,14 +18,18 @@ export interface LivingSentinelActorsOptions {
   readonly registry: DisposableRegistry;
   readonly materials: LivingSentinelSharedMaterials;
   readonly pickableTargets: THREE.Object3D[];
+  readonly gateXs?: readonly number[];
 }
 
 export interface LivingSentinelUpdateInput {
   readonly dt: number;
+  readonly wallDtSec?: number;
   readonly elapsedSec: number;
   readonly phase: SentinelActivityPhaseId;
   readonly floodBlend: number;
   readonly rugPullActive: boolean;
+  readonly blocked?: boolean;
+  readonly catchGateIndex?: number;
 }
 
 export interface LivingSentinelActorsController {
@@ -33,10 +37,12 @@ export interface LivingSentinelActorsController {
   update(input: LivingSentinelUpdateInput): void;
 }
 
+const DEFAULT_GATE_XS: readonly number[] = [-5.4, -3.1, -0.8, 1.5, 3.8];
 const DECK_SURFACE_Y = -1.74;
 const QUARANTINE_PRISM_POS = new THREE.Vector3(-1.95, -0.18, -2.65);
 const VAULT_CENTER = new THREE.Vector3(6.8, 0.25, 0.0);
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const X_AXIS = new THREE.Vector3(1, 0, 0);
 
 function createShieldCrestGeometry(): THREE.ExtrudeGeometry {
   const s = new THREE.Shape();
@@ -50,13 +56,104 @@ function createShieldCrestGeometry(): THREE.ExtrudeGeometry {
 
   const geo = new THREE.ExtrudeGeometry(s, {
     depth: 0.016,
-    bevelEnabled: true,
-    bevelSegments: 2,
+    bevelEnabled: false,
     steps: 1,
-    bevelSize: 0.006,
-    bevelThickness: 0.006,
   });
   geo.center();
+  return geo;
+}
+
+/**
+ * Low-poly crisp mechanical hex-iris shutter blade anchored at hinge (0, 0) in local (Y, Z) plane.
+ * ExtrudeGeometry extrudes along +Z; rotateY(-PI/2) maps (sx, sy, sz) -> (-sz, sy, sx):
+ *  - local X = blade slab thickness along tunnel axis
+ *  - local +Z = chord length (0 .. 1.24)
+ *  - local -Y = inward shutter sweep width (0 .. -0.62)
+ */
+function createHexIrisBladeGeometry(): THREE.ExtrudeGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(0.0, 0.0);
+  shape.lineTo(1.24, 0.0);
+  shape.lineTo(1.08, -0.62);
+  shape.lineTo(0.14, -0.56);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.044,
+    bevelEnabled: false,
+    steps: 1,
+  });
+  geo.translate(0, 0, -0.022);
+  geo.rotateY(-Math.PI / 2);
+  return geo;
+}
+
+/**
+ * Matching glowing inner seal edge running along the swept inner lip of each iris blade.
+ */
+function createHexIrisEdgeGeometry(): THREE.ExtrudeGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(0.14, -0.525);
+  shape.lineTo(1.09, -0.585);
+  shape.lineTo(1.06, -0.645);
+  shape.lineTo(0.12, -0.585);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.064,
+    bevelEnabled: false,
+    steps: 1,
+  });
+  geo.translate(0, 0, -0.032);
+  geo.rotateY(-Math.PI / 2);
+  return geo;
+}
+
+/**
+ * Sculpted monolithic octagonal turret pedestal + flared hydraulic anchor skirt (1 draw call!).
+ */
+function createTurretPedestalGeometry(pedestalHeight: number): THREE.LatheGeometry {
+  const h = Math.max(0.75, pedestalHeight);
+  const pts = [
+    new THREE.Vector2(0.01, 0.0),
+    new THREE.Vector2(0.68, 0.0),
+    new THREE.Vector2(0.64, 0.1),
+    new THREE.Vector2(0.5, 0.18),
+    new THREE.Vector2(0.36, 0.24),
+    new THREE.Vector2(0.32, h * 0.56),
+    new THREE.Vector2(0.24, h * 0.72),
+    new THREE.Vector2(0.29, h - 0.12),
+    new THREE.Vector2(0.34, h - 0.04),
+    new THREE.Vector2(0.01, h - 0.04),
+  ];
+  return new THREE.LatheGeometry(pts, 8);
+}
+
+/**
+ * Sculpted stepped heavy optical laser barrel (breech + cooling ribs + flared muzzle in 1 mesh!).
+ */
+function createSteppedLaserBarrelGeometry(): THREE.LatheGeometry {
+  const pts = [
+    new THREE.Vector2(0.01, 0.22),
+    new THREE.Vector2(0.082, 0.22),
+    new THREE.Vector2(0.082, 0.54),
+    new THREE.Vector2(0.064, 0.57),
+    new THREE.Vector2(0.064, 0.68),
+    new THREE.Vector2(0.074, 0.7),
+    new THREE.Vector2(0.074, 0.74),
+    new THREE.Vector2(0.056, 0.76),
+    new THREE.Vector2(0.056, 0.9),
+    new THREE.Vector2(0.068, 0.92),
+    new THREE.Vector2(0.068, 0.96),
+    new THREE.Vector2(0.052, 0.98),
+    new THREE.Vector2(0.066, 1.08),
+    new THREE.Vector2(0.066, 1.13),
+    new THREE.Vector2(0.036, 1.13),
+    new THREE.Vector2(0.036, 1.04),
+    new THREE.Vector2(0.01, 1.04),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 10);
+  geo.rotateX(Math.PI / 2);
   return geo;
 }
 
@@ -89,13 +186,13 @@ function createConsoleScreenTexture(
           border: "#f43f5e",
           accent: "#22d3ee",
           badge: "INTERCEPT ACTIVE",
-          headline: "PROMPT GUARD // BLOCK",
-          subline: "TURRETS LOCKED  |  QUARANTINE PRISM",
+          headline: "TURRET LOCK // BLOCK",
+          subline: "TWIN LASERS ENGAGED  |  DRONE ESCORT",
           bars: [0.92, 0.78, 0.96, 0.84, 0.65, 0.95, 0.88, 0.72, 0.9, 0.82],
           rows: [
-            ["JAILBREAK PROBE", "VAPORIZED"],
-            ["INTERCEPTOR A/B", "CYAN LOCK"],
-            ["VAULT BYPASS", "0.00%"],
+            ["JAILBREAK PROBE", "NEUTRALIZED"],
+            ["SENTINEL TURRETS", "CRIMSON LOCK"],
+            ["HEX-DRONE ESCORT", "QUARANTINE"],
           ],
         }
       : phase === "pii-redact"
@@ -105,7 +202,7 @@ function createConsoleScreenTexture(
             accent: "#34d399",
             badge: "DLP SCRUBBER",
             headline: "PII REDACT // STREAM",
-            subline: "SWEEPING EGRESS TOKENS IN FLIGHT",
+            subline: "EMERALD SCRUB ARCS  |  DRONE VERIFY",
             bars: [0.48, 0.72, 0.85, 0.64, 0.9, 0.56, 0.78, 0.62, 0.44, 0.52],
             rows: [
               ["CITIZEN ID / SSN", "[REDACTED]"],
@@ -119,12 +216,12 @@ function createConsoleScreenTexture(
               border: "#34d399",
               accent: "#fbbf24",
               badge: "ZERO-TRUST 100%",
-              headline: "ZERO-LEAK SHIELD DOME",
-              subline: "VAULT + SOC CONSOLE CROWNED",
+              headline: "HEX-IRIS LOCKDOWN",
+              subline: "5 AIRLOCK SHUTTERS + DOME SEALED",
               bars: [0.32, 0.36, 0.4, 0.38, 0.42, 0.35, 0.39, 0.41, 0.37, 0.34],
               rows: [
+                ["HEX-IRIS GATES", "SEALED 5/5"],
                 ["INTEGRITY DOME", "LOCKED"],
-                ["NONCE ISOLATION", "ENFORCED"],
                 ["BYPASS PROBABILITY", "0.00%"],
               ],
             }
@@ -133,8 +230,8 @@ function createConsoleScreenTexture(
               border: "#10b981",
               accent: "#67e8f9",
               badge: "SAFE TRAFFIC",
-              headline: "SENTINEL GUARDRAIL SOC",
-              subline: "5-GATE ZERO-TRUST POLICY MONITOR",
+              headline: "GUARDRAIL CONSOLE",
+              subline: "AUTO TURRETS + HEX-DRONE ARMED",
               bars: [0.42, 0.54, 0.48, 0.62, 0.58, 0.46, 0.66, 0.52, 0.59, 0.49],
               rows: [
                 ["AGENT TOKENS", "AUTHORIZED"],
@@ -146,7 +243,6 @@ function createConsoleScreenTexture(
   ctx.fillStyle = palette.bg;
   ctx.fillRect(0, 0, 512, 300);
 
-  // Subtle architectural grid
   ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
   ctx.lineWidth = 1;
   for (let gx = 32; gx < 512; gx += 32) {
@@ -162,12 +258,10 @@ function createConsoleScreenTexture(
     ctx.stroke();
   }
 
-  // Outer precision border
   ctx.strokeStyle = palette.border;
   ctx.lineWidth = 4;
   ctx.strokeRect(8, 8, 496, 284);
 
-  // Header strip
   ctx.fillStyle = palette.border;
   ctx.globalAlpha = 0.18;
   ctx.fillRect(10, 10, 492, 48);
@@ -187,7 +281,6 @@ function createConsoleScreenTexture(
   ctx.font = "13px monospace";
   ctx.fillText(palette.subline, 24, 80);
 
-  // Live telemetry bar graph
   const barBaseY = 176;
   const barMaxH = 74;
   for (let i = 0; i < palette.bars.length; i++) {
@@ -197,7 +290,6 @@ function createConsoleScreenTexture(
     ctx.fillRect(x, barBaseY - h, 16, h);
   }
 
-  // Right-side policy shield emblem graphic
   ctx.save();
   ctx.translate(396, 138);
   ctx.strokeStyle = palette.border;
@@ -222,7 +314,6 @@ function createConsoleScreenTexture(
   ctx.globalAlpha = 1;
   ctx.restore();
 
-  // Telemetry readout rows
   for (let r = 0; r < palette.rows.length; r++) {
     const ry = 210 + r * 28;
     ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
@@ -246,67 +337,73 @@ interface TurretRig {
   readonly root: THREE.Group;
   readonly yawGroup: THREE.Group;
   readonly pitchGroup: THREE.Group;
-  readonly muzzleAnchor: THREE.Object3D;
+  readonly barrelCarriage: THREE.Group;
+  readonly sensorVane: THREE.Group;
+  readonly muzzleAnchorL: THREE.Object3D;
+  readonly muzzleAnchorR: THREE.Object3D;
   readonly collarMat: THREE.MeshStandardMaterial;
   readonly opticMat: THREE.MeshStandardMaterial;
+  readonly railGlowMat: THREE.MeshStandardMaterial;
   readonly baseYaw: number;
 }
 
-function buildInterceptorTurret(
+/**
+ * Heavy obsidian-and-emerald automated twin-barrel Sentinel Defense Laser-Turret.
+ * Optimized to ONLY 14 lightweight meshes per turret for 60 FPS SwiftShader smoothness.
+ */
+function buildSentinelDefenseTurret(
   position: THREE.Vector3,
   pedestalHeight: number,
   baseYaw: number,
+  scaleFactor: number,
+  sharedBarrelGeo: THREE.BufferGeometry,
   materials: LivingSentinelSharedMaterials,
   pickableTargets: THREE.Object3D[],
 ): TurretRig {
   const root = new THREE.Group();
   root.position.copy(position);
+  root.scale.setScalar(scaleFactor);
 
-  // Grounded armored octagonal plinth
-  const plinth = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.46, 0.58, 0.16, 8),
-    materials.carbonMat,
+  // Monolithic octagonal flared armored plinth + hydraulic pylon (1 draw call!)
+  const pedestal = new THREE.Mesh(
+    createTurretPedestalGeometry(pedestalHeight),
+    materials.obsidianMat,
   );
-  plinth.position.y = 0.08;
-  plinth.castShadow = true;
-  plinth.receiveShadow = true;
-  plinth.userData.pickId = "interceptor-turret";
-  root.add(plinth);
-  pickableTargets.push(plinth);
+  pedestal.castShadow = true;
+  pedestal.receiveShadow = true;
+  pedestal.userData.pickId = "interceptor-turret";
+  root.add(pedestal);
+  pickableTargets.push(pedestal);
 
-  // Hydraulic armored pylon column
-  const pylonH = Math.max(0.55, pedestalHeight - 0.16);
-  const pylon = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24, 0.34, pylonH, 12),
-    materials.titaniumMat,
+  // Champagne-gold azimuth bearing collar + glowing status lock ring
+  const bearingRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.32, 0.044, 8, 18),
+    materials.goldMat,
   );
-  pylon.position.y = 0.16 + pylonH * 0.5;
-  pylon.castShadow = true;
-  pylon.userData.pickId = "interceptor-turret";
-  root.add(pylon);
-  pickableTargets.push(pylon);
+  bearingRing.rotation.x = Math.PI / 2;
+  bearingRing.position.y = pedestalHeight - 0.03;
+  root.add(bearingRing);
 
-  // Glowing emerald policy collar ring
   const collarMat = new THREE.MeshStandardMaterial({
-    color: 0x0f2521,
+    color: 0x0b251f,
     emissive: 0x10b981,
-    emissiveIntensity: 1.55,
-    roughness: 0.22,
+    emissiveIntensity: 1.65,
+    roughness: 0.2,
     metalness: 0.55,
   });
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.042, 10, 28), collarMat);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.038, 8, 18), collarMat);
   collar.rotation.x = Math.PI / 2;
-  collar.position.y = pedestalHeight - 0.08;
+  collar.position.y = pedestalHeight - 0.14;
   root.add(collar);
 
-  // Articulated Yaw assembly
+  // Articulated 360-deg Yaw Chassis
   const yawGroup = new THREE.Group();
   yawGroup.position.y = pedestalHeight;
   yawGroup.rotation.y = baseYaw;
   root.add(yawGroup);
 
   const yoke = new THREE.Mesh(
-    new THREE.BoxGeometry(0.54, 0.24, 0.42),
+    new THREE.BoxGeometry(0.72, 0.24, 0.58),
     materials.carbonMat,
   );
   yoke.position.y = 0.12;
@@ -315,81 +412,280 @@ function buildInterceptorTurret(
   yawGroup.add(yoke);
   pickableTargets.push(yoke);
 
-  // Articulated Pitch head (aiming along local +Z)
+  const railGlowMat = new THREE.MeshStandardMaterial({
+    color: 0x092a24,
+    emissive: 0x10b981,
+    emissiveIntensity: 1.75,
+    roughness: 0.18,
+    metalness: 0.45,
+  });
+
+  // Glowing flank energy capacitor bars embedded in armored yoke
+  const flankGlow = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.075, 0.36), railGlowMat);
+  flankGlow.position.set(0, 0.14, 0.02);
+  yawGroup.add(flankGlow);
+
+  // Rotating dorsal Lidar Target-Acquisition Vane
+  const sensorVane = new THREE.Group();
+  sensorVane.position.set(0, 0.49, -0.14);
+  yawGroup.add(sensorVane);
+
+  const vaneBar = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.065, 0.1), materials.titaniumMat);
+  sensorVane.add(vaneBar);
+
+  const opticMat = new THREE.MeshStandardMaterial({
+    color: 0xecfdf5,
+    emissive: 0x34d399,
+    emissiveIntensity: 1.9,
+    roughness: 0.12,
+    metalness: 0.2,
+  });
+  const vaneStrip = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.024, 0.03), opticMat);
+  vaneStrip.position.set(0, 0, 0.056);
+  sensorVane.add(vaneStrip);
+
+  // Articulated Pitch Weapon Pod (aims along local +Z)
   const pitchGroup = new THREE.Group();
-  pitchGroup.position.y = 0.24;
+  pitchGroup.position.set(0, 0.28, 0.04);
   yawGroup.add(pitchGroup);
 
   const housing = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 0.3, 0.68),
-    materials.titaniumMat,
+    new THREE.BoxGeometry(0.56, 0.34, 0.78),
+    materials.obsidianMat,
   );
   housing.castShadow = true;
   housing.userData.pickId = "interceptor-turret";
   pitchGroup.add(housing);
   pickableTargets.push(housing);
 
-  const crestCap = new THREE.Mesh(
-    new THREE.BoxGeometry(0.32, 0.08, 0.52),
-    materials.carbonMat,
+  const dorsalShroud = new THREE.Mesh(
+    new THREE.BoxGeometry(0.4, 0.1, 0.62),
+    materials.titaniumMat,
   );
-  crestCap.position.set(0, 0.17, -0.02);
-  pitchGroup.add(crestCap);
+  dorsalShroud.position.set(0, 0.19, -0.02);
+  pitchGroup.add(dorsalShroud);
 
-  // Glowing optical targeting eye
-  const opticMat = new THREE.MeshStandardMaterial({
-    color: 0xecfeff,
-    emissive: 0x22d3ee,
-    emissiveIntensity: 1.85,
-    roughness: 0.12,
-    metalness: 0.2,
-  });
-  const opticEye = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 12), opticMat);
-  opticEye.position.set(0, 0.03, 0.34);
+  // Central Multi-Lens Optical Targeting Core + gold bezel
+  const opticBezel = new THREE.Mesh(
+    new THREE.TorusGeometry(0.112, 0.022, 8, 16),
+    materials.goldMat,
+  );
+  opticBezel.position.set(0, 0.02, 0.39);
+  pitchGroup.add(opticBezel);
+
+  const opticEye = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), opticMat);
+  opticEye.position.set(0, 0.02, 0.38);
   pitchGroup.add(opticEye);
 
-  // Twin policy interceptor rail barrels
-  const barrelGeo = new THREE.CylinderGeometry(0.048, 0.056, 0.78, 12);
-  barrelGeo.rotateX(Math.PI / 2);
-  const railGlowMat = new THREE.MeshStandardMaterial({
-    color: 0x0e2a2f,
-    emissive: 0x22d3ee,
-    emissiveIntensity: 1.5,
-    roughness: 0.2,
-    metalness: 0.4,
-  });
-  const railStripGeo = new THREE.BoxGeometry(0.028, 0.028, 0.64);
+  // Recoiling Twin Stepped Heavy Optical Laser Barrels
+  const barrelCarriage = new THREE.Group();
+  pitchGroup.add(barrelCarriage);
 
+  const railStripGeo = new THREE.BoxGeometry(0.028, 0.028, 0.74);
   for (const side of [-1, 1] as const) {
-    const barrel = new THREE.Mesh(barrelGeo, materials.carbonMat);
-    barrel.position.set(side * 0.15, -0.02, 0.58);
+    const bx = side * 0.19;
+    const barrel = new THREE.Mesh(sharedBarrelGeo, materials.titaniumMat);
+    barrel.position.set(bx, -0.015, 0.0);
     barrel.castShadow = true;
-    pitchGroup.add(barrel);
+    barrelCarriage.add(barrel);
 
-    const rail = new THREE.Mesh(railStripGeo, railGlowMat);
-    rail.position.set(side * 0.15, 0.045, 0.56);
-    pitchGroup.add(rail);
-
-    const muzzleRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.058, 0.014, 8, 16),
-      materials.goldMat,
-    );
-    muzzleRing.position.set(side * 0.15, -0.02, 0.95);
-    pitchGroup.add(muzzleRing);
+    const dorsalRail = new THREE.Mesh(railStripGeo, railGlowMat);
+    dorsalRail.position.set(bx, 0.068, 0.68);
+    barrelCarriage.add(dorsalRail);
   }
 
-  const muzzleAnchor = new THREE.Object3D();
-  muzzleAnchor.position.set(0, -0.01, 0.98);
-  pitchGroup.add(muzzleAnchor);
+  const muzzleAnchorL = new THREE.Object3D();
+  muzzleAnchorL.position.set(-0.19, -0.015, 1.14);
+  barrelCarriage.add(muzzleAnchorL);
+
+  const muzzleAnchorR = new THREE.Object3D();
+  muzzleAnchorR.position.set(0.19, -0.015, 1.14);
+  barrelCarriage.add(muzzleAnchorR);
 
   return {
     root,
     yawGroup,
     pitchGroup,
-    muzzleAnchor,
+    barrelCarriage,
+    sensorVane,
+    muzzleAnchorL,
+    muzzleAnchorR,
     collarMat,
     opticMat,
+    railGlowMat,
     baseYaw,
+  };
+}
+
+interface InterceptorDroneRig {
+  readonly root: THREE.Group;
+  readonly chassisGroup: THREE.Group;
+  readonly gyroRing: THREE.Mesh;
+  readonly prongs: readonly THREE.Group[];
+  readonly capturedPayload: THREE.Mesh;
+  readonly beamCone: THREE.Mesh;
+  readonly beamConeMat: THREE.MeshBasicMaterial;
+  readonly glowMat: THREE.MeshStandardMaterial;
+  readonly eyeMat: THREE.MeshStandardMaterial;
+}
+
+/**
+ * Sleek hovering Hex-Ring Autonomous Quarantine Interceptor Drone (only 10 draw calls!).
+ * Uses a single InstancedMesh for all 6 perimeter ducted thruster nacelles + continuous hex plasma ring.
+ */
+function buildQuarantineInterceptorDrone(
+  materials: LivingSentinelSharedMaterials,
+  pickableTargets: THREE.Object3D[],
+): InterceptorDroneRig {
+  const root = new THREE.Group();
+  const chassisGroup = new THREE.Group();
+  root.add(chassisGroup);
+
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: 0x0b2c25,
+    emissive: 0x10b981,
+    emissiveIntensity: 1.85,
+    roughness: 0.2,
+    metalness: 0.4,
+  });
+
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
+    emissive: 0x22d3ee,
+    emissiveIntensity: 2.0,
+    roughness: 0.1,
+    metalness: 0.2,
+  });
+
+  // Outer armored hexagonal shroud ring + ventral continuous plasma hover ring
+  const hexShroud = new THREE.Mesh(
+    new THREE.TorusGeometry(0.52, 0.072, 6, 6),
+    materials.obsidianMat,
+  );
+  hexShroud.rotation.x = Math.PI / 2;
+  hexShroud.castShadow = true;
+  hexShroud.userData.pickId = "interceptor-drone";
+  chassisGroup.add(hexShroud);
+  pickableTargets.push(hexShroud);
+
+  const hexGlowRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.52, 0.028, 6, 6),
+    glowMat,
+  );
+  hexGlowRing.rotation.x = Math.PI / 2;
+  hexGlowRing.position.y = -0.068;
+  chassisGroup.add(hexGlowRing);
+
+  // InstancedMesh for all 6 perimeter ducted thruster nacelles (1 draw call!)
+  const podInstanced = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.088, 0.104, 0.15, 6),
+    materials.titaniumMat,
+    6,
+  );
+  const podDummy = new THREE.Object3D();
+  for (let i = 0; i < 6; i++) {
+    const a = i * (Math.PI / 3);
+    podDummy.position.set(Math.cos(a) * 0.52, 0, Math.sin(a) * 0.52);
+    podDummy.updateMatrix();
+    podInstanced.setMatrixAt(i, podDummy.matrix);
+  }
+  podInstanced.instanceMatrix.needsUpdate = true;
+  podInstanced.userData.pickId = "interceptor-drone";
+  chassisGroup.add(podInstanced);
+  pickableTargets.push(podInstanced);
+
+  // Counter-rotating champagne-gold gyro stabilizer ring
+  const gyroRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.34, 0.026, 6, 18),
+    materials.goldMat,
+  );
+  gyroRing.rotation.x = Math.PI / 2;
+  chassisGroup.add(gyroRing);
+
+  // Central sculpted hexagonal sensor hull (1 draw call!)
+  const corePts = [
+    new THREE.Vector2(0.01, -0.14),
+    new THREE.Vector2(0.12, -0.14),
+    new THREE.Vector2(0.24, -0.02),
+    new THREE.Vector2(0.24, 0.06),
+    new THREE.Vector2(0.16, 0.16),
+    new THREE.Vector2(0.01, 0.16),
+  ];
+  const coreHull = new THREE.Mesh(new THREE.LatheGeometry(corePts, 6), materials.obsidianMat);
+  coreHull.userData.pickId = "interceptor-drone";
+  chassisGroup.add(coreHull);
+  pickableTargets.push(coreHull);
+
+  // Wrap-around glowing optical scanner visor
+  const scannerVisor = new THREE.Mesh(
+    new THREE.TorusGeometry(0.21, 0.026, 6, 14, Math.PI * 1.25),
+    eyeMat,
+  );
+  scannerVisor.rotation.x = Math.PI / 2;
+  scannerVisor.rotation.z = -Math.PI * 0.12;
+  scannerVisor.position.y = 0.05;
+  chassisGroup.add(scannerVisor);
+
+  // 3 Articulated Ventral Containment Prongs (1 mesh each)
+  const prongs: THREE.Group[] = [];
+  const prongGeo = new THREE.BoxGeometry(0.042, 0.3, 0.052);
+  for (let i = 0; i < 3; i++) {
+    const ang = i * ((Math.PI * 2) / 3);
+    const pivot = new THREE.Group();
+    pivot.position.set(Math.cos(ang) * 0.17, -0.1, Math.sin(ang) * 0.17);
+    pivot.rotation.y = -ang;
+
+    const claw = new THREE.Mesh(prongGeo, materials.titaniumMat);
+    claw.position.set(0.03, -0.14, 0);
+    claw.rotation.z = -0.16;
+    pivot.add(claw);
+
+    chassisGroup.add(pivot);
+    prongs.push(pivot);
+  }
+
+  // Escorted Captured Crimson Payload Core (clamped under drone during Prompt Attack!)
+  const capturedPayloadMat = new THREE.MeshStandardMaterial({
+    color: 0xffe4e6,
+    emissive: 0xf43f5e,
+    emissiveIntensity: 2.0,
+    roughness: 0.18,
+    metalness: 0.35,
+  });
+  const capturedPayload = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.135, 0),
+    capturedPayloadMat,
+  );
+  capturedPayload.position.set(0, -0.27, 0);
+  capturedPayload.visible = false;
+  chassisGroup.add(capturedPayload);
+
+  // Glowing Ventral Tractor / Optical Scan Cone
+  const beamConeMat = new THREE.MeshBasicMaterial({
+    color: 0x10b981,
+    transparent: true,
+    opacity: 0.16,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const beamCone = new THREE.Mesh(
+    new THREE.ConeGeometry(0.32, 0.92, 10, 1, true),
+    beamConeMat,
+  );
+  beamCone.position.set(0, -0.58, 0);
+  chassisGroup.add(beamCone);
+
+  return {
+    root,
+    chassisGroup,
+    gyroRing,
+    prongs,
+    capturedPayload,
+    beamCone,
+    beamConeMat,
+    glowMat,
+    eyeMat,
   };
 }
 
@@ -401,11 +697,13 @@ interface BeamPair {
   readonly sheathMat: THREE.MeshBasicMaterial;
 }
 
-function createBeamPair(coreHex: number, sheathHex: number): BeamPair {
+function createBeamPair(
+  coreGeo: THREE.BufferGeometry,
+  sheathGeo: THREE.BufferGeometry,
+  coreHex: number,
+  sheathHex: number,
+): BeamPair {
   const group = new THREE.Group();
-  const coreGeo = new THREE.CylinderGeometry(0.036, 0.036, 1.0, 10, 1, false);
-  const sheathGeo = new THREE.CylinderGeometry(0.095, 0.095, 1.0, 12, 1, true);
-
   const coreMat = new THREE.MeshBasicMaterial({
     color: coreHex,
     transparent: true,
@@ -414,7 +712,7 @@ function createBeamPair(coreHex: number, sheathHex: number): BeamPair {
   const sheathMat = new THREE.MeshBasicMaterial({
     color: sheathHex,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.44,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -429,51 +727,30 @@ function createBeamPair(coreHex: number, sheathHex: number): BeamPair {
 }
 
 function buildAttackerProbe(
+  noseGeo: THREE.BufferGeometry,
+  coreGeo: THREE.BufferGeometry,
+  finGeo: THREE.BufferGeometry,
   hullMat: THREE.MeshStandardMaterial,
   finMat: THREE.MeshStandardMaterial,
   coreMat: THREE.MeshStandardMaterial,
 ): THREE.Group {
   const probe = new THREE.Group();
 
-  // Sharp forward faceted stealth dart fuselage along +X
-  const noseGeo = new THREE.ConeGeometry(0.165, 0.78, 5);
-  noseGeo.rotateZ(-Math.PI / 2);
   const nose = new THREE.Mesh(noseGeo, hullMat);
-  nose.castShadow = true;
   probe.add(nose);
 
-  // Glowing jagged payload core
-  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.125, 0), coreMat);
-  core.position.x = -0.1;
+  const core = new THREE.Mesh(coreGeo, coreMat);
+  core.position.x = -0.14;
   probe.add(core);
 
-  // Swept jagged razor fins (dorsal, ventral, port, starboard)
-  const finGeo = new THREE.BoxGeometry(0.36, 0.028, 0.24);
-  const finOffsets: readonly [number, number, number, number][] = [
-    [-0.14, 0.14, 0, 0.35],
-    [-0.14, -0.14, 0, -0.35],
-    [-0.16, 0, 0.16, 0.2],
-    [-0.16, 0, -0.16, -0.2],
-  ];
-  for (let f = 0; f < finOffsets.length; f++) {
-    const [fx, fy, fz, tilt] = finOffsets[f];
-    const fin = new THREE.Mesh(finGeo, finMat);
-    fin.position.set(fx, fy, fz);
-    if (f < 2) {
-      fin.rotation.z = tilt;
-      fin.rotation.x = Math.PI / 2;
-    } else {
-      fin.rotation.y = tilt;
-    }
-    probe.add(fin);
-  }
+  const finV = new THREE.Mesh(finGeo, finMat);
+  finV.position.set(-0.15, 0, 0);
+  probe.add(finV);
 
-  // Trailing crimson thruster spike
-  const tailGeo = new THREE.ConeGeometry(0.075, 0.34, 4);
-  tailGeo.rotateZ(Math.PI / 2);
-  const tail = new THREE.Mesh(tailGeo, coreMat);
-  tail.position.x = -0.46;
-  probe.add(tail);
+  const finH = new THREE.Mesh(finGeo, finMat);
+  finH.position.set(-0.15, 0, 0);
+  finH.rotation.x = Math.PI / 2;
+  probe.add(finH);
 
   return probe;
 }
@@ -482,93 +759,68 @@ export function createLivingSentinelActors(
   options: LivingSentinelActorsOptions,
 ): LivingSentinelActorsController {
   const { scene, registry, materials, pickableTargets } = options;
+  const gateXs = options.gateXs ?? DEFAULT_GATE_XS;
   const root = new THREE.Group();
   root.name = "LivingSentinelActorsRoot";
   scene.add(root);
 
-  // Pre-allocated scratch vectors/quaternions (ZERO per-frame allocations!)
+  // Pre-allocated scratch objects (ZERO per-frame allocations!)
   const scratchA = new THREE.Vector3();
   const scratchB = new THREE.Vector3();
   const scratchC = new THREE.Vector3();
   const scratchDir = new THREE.Vector3();
   const scratchTarget = new THREE.Vector3();
-  const scratchMuzzleA = new THREE.Vector3();
-  const scratchMuzzleB = new THREE.Vector3();
+  const scratchMuzzleAL = new THREE.Vector3();
+  const scratchMuzzleAR = new THREE.Vector3();
+  const scratchMuzzleBL = new THREE.Vector3();
+  const scratchMuzzleBR = new THREE.Vector3();
+  const scratchDronePos = new THREE.Vector3();
   const scratchQuat = new THREE.Quaternion();
-  const scratchCol = new THREE.Color();
+  const scratchMat4 = new THREE.Matrix4();
+  const scratchScale = new THREE.Vector3(1, 1, 1);
+  const colorEmeraldCore = new THREE.Color(0x6ee7b7);
+  const colorEmeraldHalo = new THREE.Color(0xa7f3d0);
+  const colorPiiCore = new THREE.Color(0xfbbf24);
+  const colorPiiHalo = new THREE.Color(0xfb7185);
 
   // =========================================================================
-  // 1. SOC OPERATIONS COMMAND DAIS (Grounded on deckSouth front-left)
+  // 1. AUTOMATED TURRET & GUARDRAIL COMMAND DAIS (Grounded on deckSouth left)
   // =========================================================================
-  const stationCenter = new THREE.Vector3(-3.66, DECK_SURFACE_Y, 2.56);
+  const stationCenter = new THREE.Vector3(-3.66, DECK_SURFACE_Y, 2.52);
   const daisGroup = new THREE.Group();
   daisGroup.position.copy(stationCenter);
   root.add(daisGroup);
 
   const daisBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.66, 1.8, 0.08, 8),
+    new THREE.CylinderGeometry(1.74, 1.9, 0.09, 8),
     materials.carbonMat,
   );
-  daisBase.position.y = 0.04;
+  daisBase.position.y = 0.045;
   daisBase.receiveShadow = true;
   daisGroup.add(daisBase);
 
   const daisRimMat = new THREE.MeshStandardMaterial({
     color: 0x0b1f1a,
     emissive: 0x10b981,
-    emissiveIntensity: 1.45,
-    roughness: 0.25,
+    emissiveIntensity: 1.5,
+    roughness: 0.24,
     metalness: 0.65,
   });
-  const daisRim = new THREE.Mesh(new THREE.TorusGeometry(1.7, 0.028, 10, 8), daisRimMat);
+  const daisRim = new THREE.Mesh(new THREE.TorusGeometry(1.8, 0.032, 8, 8), daisRimMat);
   daisRim.rotation.x = Math.PI / 2;
   daisRim.rotation.z = Math.PI / 8;
-  daisRim.position.y = 0.085;
+  daisRim.position.y = 0.095;
   daisGroup.add(daisRim);
 
-  // =========================================================================
-  // 2. SCULPTED EXPRESSIVE 3D AI SECURITY OPERATIONS ANALYST
-  //    (Open bright smiling face, 3D eyes/catchlights, arched brows, sleek
-  //     translucent cyan optical visor specs, back-tilted hair NEVER covering
-  //     face, dark obsidian tactical hoodie/jacket + emerald shield crest)
-  // =========================================================================
-  const analystRoot = new THREE.Group();
-  analystRoot.position.set(-4.26, DECK_SURFACE_Y + 0.08, 2.42);
-  analystRoot.rotation.y = 0.54; // 3/4 heroic view toward camera & console
-  root.add(analystRoot);
+  // Armored optical fiber conduit linking Turret Alpha (-4.28, 2.02) to Console (-2.86, 2.86)
+  const conduitGlowStrip = new THREE.Mesh(
+    new THREE.BoxGeometry(1.52, 0.04, 0.14),
+    daisRimMat,
+  );
+  conduitGlowStrip.position.set(0.08, 0.105, -0.08);
+  conduitGlowStrip.rotation.y = -0.52;
+  daisGroup.add(conduitGlowStrip);
 
-  // Materials tailored for crisp readability in both NORAD dark & Flood lighting
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xf4c5a3,
-    emissive: 0x3f2314,
-    emissiveIntensity: 0.2,
-    roughness: 0.48,
-    metalness: 0.04,
-  });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: 0x1c2536,
-    emissive: 0x090d16,
-    emissiveIntensity: 0.12,
-    roughness: 0.46,
-    metalness: 0.16,
-  });
-  const jacketMat = new THREE.MeshStandardMaterial({
-    color: 0x1a2538,
-    emissive: 0x09111d,
-    emissiveIntensity: 0.18,
-    roughness: 0.56,
-    metalness: 0.24,
-  });
-  const pantsMat = new THREE.MeshStandardMaterial({
-    color: 0x131b29,
-    roughness: 0.64,
-    metalness: 0.16,
-  });
-  const bootMat = new THREE.MeshStandardMaterial({
-    color: 0x0d131d,
-    roughness: 0.4,
-    metalness: 0.5,
-  });
   const emeraldPipingMat = new THREE.MeshStandardMaterial({
     color: 0x0f2f26,
     emissive: 0x10b981,
@@ -576,434 +828,58 @@ export function createLivingSentinelActors(
     roughness: 0.2,
     metalness: 0.5,
   });
-  const cyanVisorFrameMat = new THREE.MeshStandardMaterial({
-    color: 0x0e3b46,
-    emissive: 0x22d3ee,
-    emissiveIntensity: 1.75,
-    roughness: 0.18,
-    metalness: 0.65,
-  });
-  const cyanVisorLensMat = new THREE.MeshStandardMaterial({
-    color: 0x67e8f9,
-    emissive: 0x0891b2,
-    emissiveIntensity: 0.45,
-    roughness: 0.08,
-    metalness: 0.15,
-    transparent: true,
-    opacity: 0.22,
-    depthWrite: false,
-  });
-  const scleraMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: 0x475569,
-    emissiveIntensity: 0.34,
-    roughness: 0.16,
-    metalness: 0.0,
-  });
-  const irisMat = new THREE.MeshStandardMaterial({
-    color: 0x1e40af,
-    emissive: 0x172554,
-    emissiveIntensity: 0.35,
-    roughness: 0.12,
-    metalness: 0.1,
-  });
-  const pupilMat = new THREE.MeshBasicMaterial({ color: 0x05080f });
-  const catchlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const browMat = new THREE.MeshStandardMaterial({
-    color: 0x1e2430,
-    roughness: 0.55,
-  });
-  const smileMat = new THREE.MeshStandardMaterial({
-    color: 0xd46a60,
-    emissive: 0x4a1612,
-    emissiveIntensity: 0.26,
-    roughness: 0.4,
-  });
-
-  // Legs & Armored Cyber-Boots (grounded cleanly at y = 0)
-  for (const side of [-1, 1] as const) {
-    const legX = side * 0.12;
-
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.12, 0.25), bootMat);
-    boot.position.set(legX, 0.06, 0.035);
-    boot.castShadow = true;
-    analystRoot.add(boot);
-
-    const soleGlow = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.025, 0.255), emeraldPipingMat);
-    soleGlow.position.set(legX, 0.018, 0.035);
-    analystRoot.add(soleGlow);
-
-    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.32, 6, 12), pantsMat);
-    shin.position.set(legX, 0.32, 0.0);
-    shin.castShadow = true;
-    analystRoot.add(shin);
-
-    const kneePad = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.1, 0.05), materials.titaniumMat);
-    kneePad.position.set(legX, 0.52, 0.072);
-    analystRoot.add(kneePad);
-
-    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.095, 0.3, 6, 12), pantsMat);
-    thigh.position.set(legX, 0.72, 0.0);
-    thigh.castShadow = true;
-    analystRoot.add(thigh);
-  }
-
-  // Pelvis & Tactical Belt
-  const pelvis = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.195, 0.18, 0.18, 16),
-    pantsMat,
-  );
-  pelvis.scale.set(1.08, 1.0, 0.78);
-  pelvis.position.set(0, 0.92, 0);
-  analystRoot.add(pelvis);
-
-  const belt = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.205, 0.205, 0.06, 16),
-    materials.carbonMat,
-  );
-  belt.scale.set(1.08, 1.0, 0.8);
-  belt.position.set(0, 0.98, 0);
-  analystRoot.add(belt);
-
-  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.065, 0.045), emeraldPipingMat);
-  buckle.position.set(0, 0.98, 0.155);
-  analystRoot.add(buckle);
-
-  // Articulated Upper Torso Group
-  const torsoGroup = new THREE.Group();
-  torsoGroup.position.set(0, 1.0, 0);
-  analystRoot.add(torsoGroup);
-
-  const torsoMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.245, 0.192, 0.56, 18),
-    jacketMat,
-  );
-  torsoMesh.scale.set(1.14, 1.0, 0.78);
-  torsoMesh.position.set(0, 0.28, 0);
-  torsoMesh.castShadow = true;
-  torsoMesh.userData.pickId = "soc-analyst";
-  torsoGroup.add(torsoMesh);
-  pickableTargets.push(torsoMesh);
-
-  // Center tactical zipper + glowing emerald chest piping seams
-  const zipper = new THREE.Mesh(
-    new THREE.BoxGeometry(0.024, 0.52, 0.03),
-    materials.titaniumMat,
-  );
-  zipper.position.set(0, 0.28, 0.178);
-  torsoGroup.add(zipper);
-
-  for (const side of [-1, 1] as const) {
-    const lapelPiping = new THREE.Mesh(
-      new THREE.BoxGeometry(0.016, 0.46, 0.025),
-      emeraldPipingMat,
-    );
-    lapelPiping.position.set(side * 0.075, 0.29, 0.172);
-    lapelPiping.rotation.z = side * -0.08;
-    torsoGroup.add(lapelPiping);
-  }
-
-  // Sculpted Glowing Emerald Shield Crest on Chest
-  const shieldCrest = new THREE.Mesh(createShieldCrestGeometry(), emeraldPipingMat);
-  shieldCrest.position.set(0.115, 0.36, 0.186);
-  shieldCrest.rotation.y = 0.2;
-  torsoGroup.add(shieldCrest);
-
-  // Tactical Hoodie Collar & Folded Back Hood (strictly behind neck at -Z)
-  const collarRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.145, 0.044, 10, 22),
-    jacketMat,
-  );
-  collarRing.rotation.x = Math.PI / 2 + 0.12;
-  collarRing.position.set(0, 0.555, -0.01);
-  torsoGroup.add(collarRing);
-
-  const backHood = new THREE.Mesh(
-    new THREE.SphereGeometry(0.18, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.55),
-    jacketMat,
-  );
-  backHood.scale.set(1.12, 0.72, 0.92);
-  backHood.rotation.x = -1.15;
-  backHood.position.set(0, 0.48, -0.155);
-  torsoGroup.add(backHood);
-
-  // Left Arm (+X local -> reaches naturally toward Guardrail Command Console!)
-  const leftArmGroup = new THREE.Group();
-  leftArmGroup.position.set(0.3, 0.48, 0.02);
-  torsoGroup.add(leftArmGroup);
-
-  const leftShoulder = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), jacketMat);
-  leftArmGroup.add(leftShoulder);
-
-  const leftUpperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.24, 6, 10), jacketMat);
-  leftUpperArm.position.set(0.02, -0.15, 0.03);
-  leftUpperArm.rotation.x = -0.35;
-  leftUpperArm.castShadow = true;
-  leftArmGroup.add(leftUpperArm);
-
-  const leftForearmGroup = new THREE.Group();
-  leftForearmGroup.position.set(0.03, -0.28, 0.1);
-  leftArmGroup.add(leftForearmGroup);
-
-  const leftForearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.23, 6, 10), jacketMat);
-  leftForearm.position.set(0.02, -0.04, 0.15);
-  leftForearm.rotation.x = Math.PI * 0.46;
-  leftForearmGroup.add(leftForearm);
-
-  const leftCuff = new THREE.Mesh(
-    new THREE.TorusGeometry(0.064, 0.013, 8, 16),
-    emeraldPipingMat,
-  );
-  leftCuff.position.set(0.025, -0.055, 0.27);
-  leftForearmGroup.add(leftCuff);
-
-  const leftHand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 12, 10), skinMat);
-  leftHand.scale.set(0.95, 0.78, 1.2);
-  leftHand.position.set(0.03, -0.06, 0.32);
-  leftForearmGroup.add(leftHand);
-
-  // Right Arm (-X local -> holds glowing biometric wrist-pad / shield verification)
-  const rightArmGroup = new THREE.Group();
-  rightArmGroup.position.set(-0.3, 0.48, 0.02);
-  torsoGroup.add(rightArmGroup);
-
-  const rightShoulder = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), jacketMat);
-  rightArmGroup.add(rightShoulder);
-
-  const rightUpperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.24, 6, 10), jacketMat);
-  rightUpperArm.position.set(-0.02, -0.15, 0.02);
-  rightUpperArm.rotation.x = -0.25;
-  rightUpperArm.castShadow = true;
-  rightArmGroup.add(rightUpperArm);
-
-  const rightForearmGroup = new THREE.Group();
-  rightForearmGroup.position.set(-0.03, -0.29, 0.07);
-  rightArmGroup.add(rightForearmGroup);
-
-  const rightForearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.23, 6, 10), jacketMat);
-  rightForearm.position.set(0.04, -0.02, 0.13);
-  rightForearm.rotation.x = Math.PI * 0.42;
-  rightForearm.rotation.z = 0.25;
-  rightForearmGroup.add(rightForearm);
-
-  const wristPad = new THREE.Mesh(
-    new THREE.BoxGeometry(0.11, 0.024, 0.15),
-    cyanVisorFrameMat,
-  );
-  wristPad.position.set(0.06, 0.04, 0.19);
-  wristPad.rotation.z = -0.35;
-  rightForearmGroup.add(wristPad);
-
-  const rightHand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 12, 10), skinMat);
-  rightHand.scale.set(0.95, 0.78, 1.18);
-  rightHand.position.set(0.08, -0.02, 0.28);
-  rightForearmGroup.add(rightHand);
-
-  // Articulated Sculpted 3D Head Group
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.62, 0.01);
-  torsoGroup.add(headGroup);
-
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.082, 0.14, 14), skinMat);
-  neck.position.set(0, -0.01, 0);
-  headGroup.add(neck);
-
-  // Refined oval head cranium (100% open & bright on +Z!)
-  const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.215, 28, 22), skinMat);
-  headMesh.scale.set(0.94, 1.06, 0.97);
-  headMesh.position.set(0, 0.185, 0);
-  headMesh.castShadow = true;
-  headMesh.userData.pickId = "soc-analyst";
-  headGroup.add(headMesh);
-  pickableTargets.push(headMesh);
-
-  // Ears & subtle comms earpiece
-  for (const side of [-1, 1] as const) {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), skinMat);
-    ear.scale.set(0.55, 1.18, 0.82);
-    ear.position.set(side * 0.198, 0.175, -0.01);
-    headGroup.add(ear);
-  }
-  const earpiece = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.024, 12), cyanVisorFrameMat);
-  earpiece.rotation.z = Math.PI / 2;
-  earpiece.position.set(-0.216, 0.18, -0.005);
-  headGroup.add(earpiece);
-
-  // Distinct 3D Expressive Eyes (white sclera + sapphire iris + pupil + bright catchlight)
-  const eyeGeo = new THREE.SphereGeometry(0.036, 14, 12);
-  const irisGeo = new THREE.SphereGeometry(0.022, 14, 10);
-  const pupilGeo = new THREE.SphereGeometry(0.012, 10, 8);
-  const catchGeo = new THREE.SphereGeometry(0.0072, 8, 8);
-
-  for (const side of [-1, 1] as const) {
-    const eyeSocket = new THREE.Group();
-    eyeSocket.position.set(side * 0.072, 0.21, 0.184);
-    eyeSocket.rotation.y = side * 0.16;
-    headGroup.add(eyeSocket);
-
-    const sclera = new THREE.Mesh(eyeGeo, scleraMat);
-    sclera.scale.set(1.06, 0.92, 0.62);
-    eyeSocket.add(sclera);
-
-    const iris = new THREE.Mesh(irisGeo, irisMat);
-    iris.scale.set(1.0, 1.0, 0.55);
-    iris.position.set(0, 0, 0.015);
-    eyeSocket.add(iris);
-
-    const pupil = new THREE.Mesh(pupilGeo, pupilMat);
-    pupil.scale.set(1.0, 1.0, 0.5);
-    pupil.position.set(0, 0, 0.023);
-    eyeSocket.add(pupil);
-
-    const catchlight = new THREE.Mesh(catchGeo, catchlightMat);
-    catchlight.position.set(0.01, 0.01, 0.028);
-    eyeSocket.add(catchlight);
-  }
-
-  // Arched Eyebrows (expressive micro-motion group)
-  const browsGroup = new THREE.Group();
-  browsGroup.position.set(0, 0.264, 0.188);
-  headGroup.add(browsGroup);
-
-  const browGeo = new THREE.TorusGeometry(0.044, 0.009, 8, 16, Math.PI * 0.68);
-  for (const side of [-1, 1] as const) {
-    const brow = new THREE.Mesh(browGeo, browMat);
-    brow.position.set(side * 0.074, -0.02, 0);
-    brow.rotation.z = Math.PI * 0.16;
-    brow.rotation.y = side * 0.18;
-    browsGroup.add(brow);
-  }
-
-  // Sculpted Nose
-  const nose = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.036, 6, 10), skinMat);
-  nose.position.set(0, 0.162, 0.205);
-  nose.rotation.x = 0.22;
-  headGroup.add(nose);
-
-  // Open Bright Smiling Mouth (upward coral-rose curve + subtle white smile highlight)
-  const smileArc = new THREE.Mesh(
-    new THREE.TorusGeometry(0.046, 0.01, 8, 18, Math.PI * 0.72),
-    smileMat,
-  );
-  smileArc.position.set(0, 0.125, 0.188);
-  smileArc.rotation.z = Math.PI + Math.PI * 0.14;
-  smileArc.rotation.x = -0.14;
-  headGroup.add(smileArc);
-
-  const smileTooth = new THREE.Mesh(
-    new THREE.TorusGeometry(0.036, 0.0055, 6, 14, Math.PI * 0.58),
-    catchlightMat,
-  );
-  smileTooth.position.set(0, 0.129, 0.186);
-  smileTooth.rotation.z = Math.PI + Math.PI * 0.21;
-  headGroup.add(smileTooth);
-
-  // Sleek Translucent Cyan Optical Visor Specs (crystal clear so 3D eyes shine right through!)
-  const visorGroup = new THREE.Group();
-  visorGroup.position.set(0, 0.212, 0.214);
-  headGroup.add(visorGroup);
-
-  const browBridge = new THREE.Mesh(
-    new THREE.BoxGeometry(0.32, 0.016, 0.018),
-    cyanVisorFrameMat,
-  );
-  browBridge.position.set(0, 0.042, 0.004);
-  visorGroup.add(browBridge);
-
-  const lensGeo = new THREE.BoxGeometry(0.126, 0.076, 0.008);
-  for (const side of [-1, 1] as const) {
-    const lens = new THREE.Mesh(lensGeo, cyanVisorLensMat);
-    lens.position.set(side * 0.078, 0.0, 0.0);
-    lens.rotation.y = side * -0.14;
-    visorGroup.add(lens);
-
-    const templeArm = new THREE.Mesh(
-      new THREE.BoxGeometry(0.012, 0.014, 0.24),
-      cyanVisorFrameMat,
-    );
-    templeArm.position.set(side * 0.182, 0.012, -0.11);
-    visorGroup.add(templeArm);
-  }
-
-  // Back-Tilted Sculpted Hair (STRICTLY thetaLength <= PI*0.46, tilted backward so forehead & face are 100% open!)
-  const crownHair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.224, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.45),
-    hairMat,
-  );
-  crownHair.scale.set(0.98, 1.04, 1.02);
-  crownHair.rotation.x = -0.62;
-  crownHair.position.set(0, 0.22, -0.082);
-  headGroup.add(crownHair);
-
-  const backHair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.218, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.5),
-    hairMat,
-  );
-  backHair.scale.set(0.96, 1.02, 0.96);
-  backHair.rotation.x = -1.42;
-  backHair.position.set(0, 0.165, -0.075);
-  headGroup.add(backHair);
-
-  for (const side of [-1, 1] as const) {
-    const sideLock = new THREE.Mesh(new THREE.CapsuleGeometry(0.044, 0.11, 6, 10), hairMat);
-    sideLock.position.set(side * 0.188, 0.215, -0.068);
-    sideLock.rotation.x = -0.35;
-    headGroup.add(sideLock);
-  }
 
   // =========================================================================
-  // 3. ILLUMINATED PROMPT-GUARD & TOOL-POLICY COMMAND CONSOLE
+  // 2. ILLUMINATED AUTOMATED GUARDRAIL POLICY CONSOLE
+  //    Positioned front-right of dais (Z=2.86) so Turret Alpha (Z=2.02) ALWAYS fires
+  //    cleanly into the tunnel corridor with ZERO barrel/beam overlap over the screen!
   // =========================================================================
   const consoleGroup = new THREE.Group();
-  consoleGroup.position.set(-2.96, DECK_SURFACE_Y + 0.08, 2.66);
-  consoleGroup.rotation.y = -0.38;
+  consoleGroup.position.set(-2.86, DECK_SURFACE_Y + 0.09, 2.86);
+  consoleGroup.rotation.y = -0.32;
   root.add(consoleGroup);
 
   const deskBase = new THREE.Mesh(
-    new THREE.BoxGeometry(0.92, 0.12, 0.56),
+    new THREE.BoxGeometry(0.92, 0.12, 0.54),
     materials.carbonMat,
   );
   deskBase.position.y = 0.06;
   deskBase.castShadow = true;
   deskBase.receiveShadow = true;
-  deskBase.userData.pickId = "soc-analyst";
+  deskBase.userData.pickId = "guardrail-console";
   consoleGroup.add(deskBase);
   pickableTargets.push(deskBase);
 
-  for (const side of [-1, 1] as const) {
-    const pillar = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 0.88, 0.34),
-      materials.titaniumMat,
-    );
-    pillar.position.set(side * 0.32, 0.54, 0);
-    pillar.castShadow = true;
-    consoleGroup.add(pillar);
-  }
+  const consolePillar = new THREE.Mesh(
+    new THREE.BoxGeometry(0.62, 0.88, 0.28),
+    materials.titaniumMat,
+  );
+  consolePillar.position.set(0, 0.54, 0);
+  consolePillar.castShadow = true;
+  consoleGroup.add(consolePillar);
 
   const deckTop = new THREE.Mesh(
-    new THREE.BoxGeometry(1.08, 0.09, 0.62),
+    new THREE.BoxGeometry(1.08, 0.09, 0.6),
     materials.carbonMat,
   );
   deckTop.position.set(0, 0.99, 0.04);
   deckTop.rotation.x = 0.24;
   deckTop.castShadow = true;
-  deckTop.userData.pickId = "soc-analyst";
+  deckTop.userData.pickId = "guardrail-console";
   consoleGroup.add(deckTop);
   pickableTargets.push(deckTop);
 
-  // Tactile illuminated console keypad strips
+  // Illuminated tactile console touch-bar strip (1 draw call!)
   const keypadMat = new THREE.MeshStandardMaterial({
     color: 0x0b2520,
     emissive: 0x10b981,
-    emissiveIntensity: 1.5,
+    emissiveIntensity: 1.55,
     roughness: 0.2,
   });
-  for (let k = 0; k < 6; k++) {
-    const key = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.022, 0.16), keypadMat);
-    key.position.set(-0.37 + k * 0.148, 1.045, 0.08);
-    key.rotation.x = 0.24;
-    consoleGroup.add(key);
-  }
+  const keypadStrip = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.024, 0.16), keypadMat);
+  keypadStrip.position.set(0, 1.045, 0.08);
+  keypadStrip.rotation.x = 0.24;
+  consoleGroup.add(keypadStrip);
 
   // Pre-baked 4-phase CanvasTexture Holo-Display (ZERO per-frame redraws!)
   const consoleTextures: Record<SentinelActivityPhaseId, THREE.Texture> = {
@@ -1016,69 +892,88 @@ export function createLivingSentinelActors(
   const mainScreenMat = new THREE.MeshBasicMaterial({
     map: consoleTextures["safe-traffic"],
     transparent: true,
-    opacity: 0.95,
+    opacity: 0.96,
     side: THREE.DoubleSide,
   });
   const mainScreenFrame = new THREE.Mesh(
-    new THREE.BoxGeometry(1.16, 0.7, 0.032),
+    new THREE.BoxGeometry(1.18, 0.72, 0.036),
     materials.titaniumMat,
   );
   mainScreenFrame.position.set(0, 1.48, -0.18);
   mainScreenFrame.rotation.x = -0.1;
-  mainScreenFrame.userData.pickId = "soc-analyst";
+  mainScreenFrame.userData.pickId = "guardrail-console";
   consoleGroup.add(mainScreenFrame);
   pickableTargets.push(mainScreenFrame);
 
   const mainScreenPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.08, 0.63),
+    new THREE.PlaneGeometry(1.1, 0.64),
     mainScreenMat,
   );
-  mainScreenPlane.position.set(0, 1.48, -0.16);
+  mainScreenPlane.position.set(0, 1.48, -0.158);
   mainScreenPlane.rotation.x = -0.1;
   consoleGroup.add(mainScreenPlane);
 
-  // Floating Holo Shield Projector floating gracefully above console right corner
   const consoleHoloShieldMat = new THREE.MeshStandardMaterial({
     color: 0x34d399,
     emissive: 0x10b981,
     emissiveIntensity: 1.65,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.82,
     roughness: 0.15,
     metalness: 0.3,
   });
   const consoleHoloShield = new THREE.Mesh(createShieldCrestGeometry(), consoleHoloShieldMat);
   consoleHoloShield.scale.set(1.42, 1.42, 1.42);
-  consoleHoloShield.position.set(0.76, 1.62, -0.06);
+  consoleHoloShield.position.set(0.76, 1.54, 0.0);
   consoleGroup.add(consoleHoloShield);
 
   // =========================================================================
-  // 4. DUAL AUTONOMOUS EMERALD POLICY INTERCEPTOR TURRETS + CYAN BEAMS
+  // 3. PRIMARY NON-HUMAN ACTOR: TWIN ARTICULATED SENTINEL DEFENSE LASER-TURRETS
+  //    - Turret Alpha: Bolted on Dais beside Guardrail Console & Gate 1/2 (Z=2.02 -> 100% clear sightline!)
+  //    - Turret Beta: Bolted on North Overwatch Flank beside Gate 2/3 & Quarantine Bay
   // =========================================================================
-  const turretAlpha = buildInterceptorTurret(
-    new THREE.Vector3(2.65, DECK_SURFACE_Y, 2.38),
-    1.18,
-    -2.25,
+  const sharedBarrelGeo = registry.track(createSteppedLaserBarrelGeometry());
+
+  const turretAlpha = buildSentinelDefenseTurret(
+    new THREE.Vector3(-4.26, DECK_SURFACE_Y + 0.09, 2.02),
+    1.36,
+    1.76,
+    1.05,
+    sharedBarrelGeo,
     materials,
     pickableTargets,
   );
   root.add(turretAlpha.root);
 
-  const turretBeta = buildInterceptorTurret(
-    new THREE.Vector3(-0.08, DECK_SURFACE_Y, -2.18),
-    2.22,
-    0.35,
+  const turretBeta = buildSentinelDefenseTurret(
+    new THREE.Vector3(-0.08, DECK_SURFACE_Y, -2.14),
+    2.14,
+    -0.42,
+    1.04,
+    sharedBarrelGeo,
     materials,
     pickableTargets,
   );
   root.add(turretBeta.root);
 
-  const beamAlpha = createBeamPair(0xe0f2fe, 0x22d3ee);
-  const beamBeta = createBeamPair(0xe0f2fe, 0x22d3ee);
-  const quarantineTetherBeam = createBeamPair(0xfef3c7, 0xf59e0b);
-  root.add(beamAlpha.group, beamBeta.group, quarantineTetherBeam.group);
+  // Shared beam cylinder geometries for all 5 high-energy neutralization arcs
+  const beamCoreGeo = registry.track(new THREE.CylinderGeometry(0.028, 0.028, 1.0, 6, 1, false));
+  const beamSheathGeo = registry.track(new THREE.CylinderGeometry(0.076, 0.076, 1.0, 8, 1, true));
 
-  // Mid-flight Cyan Interception Burst Shockwave
+  const beamAlphaL = createBeamPair(beamCoreGeo, beamSheathGeo, 0xffe4e6, 0xf43f5e);
+  const beamAlphaR = createBeamPair(beamCoreGeo, beamSheathGeo, 0xe0f2fe, 0x22d3ee);
+  const beamBetaL = createBeamPair(beamCoreGeo, beamSheathGeo, 0xffe4e6, 0xf43f5e);
+  const beamBetaR = createBeamPair(beamCoreGeo, beamSheathGeo, 0xe0f2fe, 0x22d3ee);
+  const quarantineTetherBeam = createBeamPair(beamCoreGeo, beamSheathGeo, 0xfef3c7, 0xf59e0b);
+  root.add(
+    beamAlphaL.group,
+    beamAlphaR.group,
+    beamBetaL.group,
+    beamBetaR.group,
+    quarantineTetherBeam.group,
+  );
+
+  // Mid-flight Interception Burst Shockwave
   const burstGroup = new THREE.Group();
   burstGroup.visible = false;
   root.add(burstGroup);
@@ -1091,25 +986,68 @@ export function createLivingSentinelActors(
     depthWrite: false,
   });
   const burstRingOuter = new THREE.Mesh(
-    new THREE.TorusGeometry(0.46, 0.036, 10, 28),
+    new THREE.TorusGeometry(0.46, 0.036, 8, 22),
     burstRingMat,
   );
   const burstRingInner = new THREE.Mesh(
-    new THREE.TorusGeometry(0.28, 0.028, 8, 22),
+    new THREE.TorusGeometry(0.28, 0.028, 6, 18),
     burstRingMat,
   );
   const burstCoreMat = new THREE.MeshBasicMaterial({
-    color: 0xe0f2fe,
+    color: 0xffe4e6,
     transparent: true,
     opacity: 0.92,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const burstCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 1), burstCoreMat);
+  const burstCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), burstCoreMat);
   burstGroup.add(burstRingOuter, burstRingInner, burstCore);
 
   // =========================================================================
-  // 5. SLEEK CRIMSON JAGGED PROMPT-INJECTION ATTACKER PROBES (6 units)
+  // 4. SECONDARY NON-HUMAN ACTOR #1: AUTONOMOUS QUARANTINE INTERCEPTOR DRONE
+  // =========================================================================
+  const interceptorDrone = buildQuarantineInterceptorDrone(materials, pickableTargets);
+  interceptorDrone.root.position.set(-2.1, 0.82, 0.25);
+  root.add(interceptorDrone.root);
+
+  // =========================================================================
+  // 5. SECONDARY NON-HUMAN ACTOR #2: ARTICULATED 6-BLADE HEX-IRIS SHUTTERS
+  //    (All 5 Optical Airlock Gates rendered in ONLY 2 InstancedMeshes!)
+  // =========================================================================
+  const gateCount = gateXs.length;
+  const bladesPerGate = 6;
+  const totalIrisBlades = gateCount * bladesPerGate;
+
+  const irisBladeGeo = registry.track(createHexIrisBladeGeometry());
+  const irisEdgeGeo = registry.track(createHexIrisEdgeGeometry());
+  // Bright brushed gunmetal armor material so closed interlocking iris leaves read crisply!
+  const irisBladeMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4f68,
+    emissive: 0x0b1a28,
+    emissiveIntensity: 0.35,
+    roughness: 0.3,
+    metalness: 0.84,
+  });
+  const irisEdgeMat = new THREE.MeshStandardMaterial({
+    color: 0x0b251f,
+    emissive: 0x10b981,
+    emissiveIntensity: 1.75,
+    roughness: 0.18,
+    metalness: 0.45,
+  });
+
+  const irisBladeInstanced = new THREE.InstancedMesh(irisBladeGeo, irisBladeMat, totalIrisBlades);
+  irisBladeInstanced.castShadow = false;
+  irisBladeInstanced.receiveShadow = true;
+  root.add(irisBladeInstanced);
+
+  const irisEdgeInstanced = new THREE.InstancedMesh(irisEdgeGeo, irisEdgeMat, totalIrisBlades);
+  root.add(irisEdgeInstanced);
+
+  const gateIrisStates = new Float32Array(gateCount);
+
+  // =========================================================================
+  // 6. SLEEK CRIMSON JAGGED PROMPT-INJECTION ATTACKER PROBES (6 units)
   // =========================================================================
   const probeHullMat = new THREE.MeshStandardMaterial({
     color: 0x450a18,
@@ -1133,17 +1071,29 @@ export function createLivingSentinelActors(
     metalness: 0.3,
   });
 
+  const probeNoseGeo = registry.track(new THREE.ConeGeometry(0.165, 0.78, 5));
+  probeNoseGeo.rotateZ(-Math.PI / 2);
+  const probeCoreGeo = registry.track(new THREE.OctahedronGeometry(0.125, 0));
+  const probeFinGeo = registry.track(new THREE.BoxGeometry(0.36, 0.44, 0.028));
+
   const probeCount = 6;
   const attackerProbes: THREE.Group[] = [];
   for (let i = 0; i < probeCount; i++) {
-    const p = buildAttackerProbe(probeHullMat, probeFinMat, probeCoreMat);
+    const p = buildAttackerProbe(
+      probeNoseGeo,
+      probeCoreGeo,
+      probeFinGeo,
+      probeHullMat,
+      probeFinMat,
+      probeCoreMat,
+    );
     p.visible = false;
     root.add(p);
     attackerProbes.push(p);
   }
 
   // =========================================================================
-  // 6. AMBER QUARANTINE PRISM (Inside Quarantine Chamber bay)
+  // 7. AMBER QUARANTINE PRISM (Inside Quarantine Chamber bay)
   // =========================================================================
   const prismGroup = new THREE.Group();
   prismGroup.position.copy(QUARANTINE_PRISM_POS);
@@ -1185,8 +1135,8 @@ export function createLivingSentinelActors(
     roughness: 0.22,
     metalness: 0.65,
   });
-  const prismRingA = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.032, 10, 32), prismRingMat);
-  const prismRingB = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.026, 8, 28), prismRingMat);
+  const prismRingA = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.032, 8, 24), prismRingMat);
+  const prismRingB = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.026, 6, 22), prismRingMat);
   prismRingA.rotation.x = Math.PI / 2;
   prismRingB.rotation.x = Math.PI / 3;
   prismGroup.add(prismRingA, prismRingB);
@@ -1202,45 +1152,34 @@ export function createLivingSentinelActors(
   prismGroup.add(trappedCore);
 
   // =========================================================================
-  // 7. VERIFIED SAFE AGENT TOKEN CAPSULES (10 emerald-white shuttles)
+  // 8. VERIFIED SAFE AGENT TOKEN CAPSULES (10 shuttles in ONLY 2 InstancedMeshes!)
   // =========================================================================
   const safeTokenCount = 10;
-  const safeTokenCoreGeo = new THREE.OctahedronGeometry(0.14, 1);
+  const safeTokenCoreGeo = registry.track(new THREE.OctahedronGeometry(0.14, 1));
   safeTokenCoreGeo.scale(1.62, 0.78, 0.78);
-  const safeTokenHaloGeo = new THREE.TorusGeometry(0.19, 0.022, 8, 20);
+  const safeTokenHaloGeo = registry.track(new THREE.TorusGeometry(0.19, 0.022, 6, 16));
   safeTokenHaloGeo.rotateY(Math.PI / 2);
 
-  interface SafeTokenUnit {
-    readonly group: THREE.Group;
-    readonly coreMat: THREE.MeshStandardMaterial;
-    readonly haloMat: THREE.MeshBasicMaterial;
-    readonly haloMesh: THREE.Mesh;
-  }
-
-  const safeTokens: SafeTokenUnit[] = [];
-  for (let i = 0; i < safeTokenCount; i++) {
-    const unitGroup = new THREE.Group();
-    const coreMat = new THREE.MeshStandardMaterial({
-      color: 0xecfdf5,
-      emissive: 0x10b981,
-      emissiveIntensity: 1.55,
-      roughness: 0.16,
-      metalness: 0.32,
-    });
-    const haloMat = new THREE.MeshBasicMaterial({
-      color: 0x6ee7b7,
-      transparent: true,
-      opacity: 0.85,
-    });
-    const core = new THREE.Mesh(safeTokenCoreGeo, coreMat);
-    const haloMesh = new THREE.Mesh(safeTokenHaloGeo, haloMat);
-    unitGroup.add(core, haloMesh);
-    root.add(unitGroup);
-    safeTokens.push({ group: unitGroup, coreMat, haloMat, haloMesh });
-  }
+  const safeTokenCoreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const safeTokenHaloMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const safeTokenCoreInstanced = new THREE.InstancedMesh(
+    safeTokenCoreGeo,
+    safeTokenCoreMat,
+    safeTokenCount,
+  );
+  const safeTokenHaloInstanced = new THREE.InstancedMesh(
+    safeTokenHaloGeo,
+    safeTokenHaloMat,
+    safeTokenCount,
+  );
+  root.add(safeTokenCoreInstanced, safeTokenHaloInstanced);
 
   // =========================================================================
-  // 8. PHASE 3 SIGNATURE: SWEEPING AMBER DLP SCANNER RING
+  // 9. PHASE 3 SIGNATURE: SWEEPING AMBER DLP SCANNER RING
   // =========================================================================
   const dlpScannerGroup = new THREE.Group();
   dlpScannerGroup.position.set(0, 0.08, 0);
@@ -1254,7 +1193,7 @@ export function createLivingSentinelActors(
     roughness: 0.22,
     metalness: 0.75,
   });
-  const dlpMainRing = new THREE.Mesh(new THREE.TorusGeometry(1.74, 0.068, 14, 44), dlpRingMat);
+  const dlpMainRing = new THREE.Mesh(new THREE.TorusGeometry(1.74, 0.068, 10, 32), dlpRingMat);
   dlpMainRing.rotation.y = Math.PI / 2;
   dlpScannerGroup.add(dlpMainRing);
 
@@ -1266,28 +1205,19 @@ export function createLivingSentinelActors(
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const dlpLaserDisc = new THREE.Mesh(new THREE.CircleGeometry(1.68, 32), dlpLaserDiscMat);
+  const dlpLaserDisc = new THREE.Mesh(new THREE.CircleGeometry(1.68, 24), dlpLaserDiscMat);
   dlpLaserDisc.rotation.y = Math.PI / 2;
   dlpScannerGroup.add(dlpLaserDisc);
 
-  const dlpPodGeo = new THREE.BoxGeometry(0.24, 0.16, 0.16);
-  for (let p = 0; p < 4; p++) {
-    const ang = (p * Math.PI) / 2 + Math.PI / 4;
-    const pod = new THREE.Mesh(dlpPodGeo, materials.goldMat);
-    pod.position.set(0, Math.sin(ang) * 1.74, Math.cos(ang) * 1.74);
-    pod.rotation.x = -ang;
-    dlpScannerGroup.add(pod);
-  }
-
   // =========================================================================
-  // 9. PHASE 4 SIGNATURE: EMERALD INTEGRITY SHIELD DOME (Vault + Console)
+  // 10. PHASE 4 SIGNATURE: EMERALD INTEGRITY SHIELD DOME (Vault + Turret Dais)
   // =========================================================================
   const vaultDomeGroup = new THREE.Group();
   vaultDomeGroup.position.set(VAULT_CENTER.x, -0.35, VAULT_CENTER.z);
   vaultDomeGroup.visible = false;
   root.add(vaultDomeGroup);
 
-  const domeGeo = new THREE.SphereGeometry(2.28, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.66);
+  const domeGeo = new THREE.SphereGeometry(2.28, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.66);
   const vaultDomeMat = new THREE.MeshStandardMaterial({
     color: 0x34d399,
     emissive: 0x10b981,
@@ -1314,7 +1244,7 @@ export function createLivingSentinelActors(
   vaultDomeGroup.add(vaultDomeWire);
 
   const vaultCrownRingA = new THREE.Mesh(
-    new THREE.TorusGeometry(2.38, 0.046, 10, 56),
+    new THREE.TorusGeometry(2.38, 0.046, 8, 36),
     materials.goldMat,
   );
   vaultCrownRingA.rotation.x = Math.PI / 2;
@@ -1322,20 +1252,19 @@ export function createLivingSentinelActors(
   vaultDomeGroup.add(vaultCrownRingA);
 
   const vaultCrownRingB = new THREE.Mesh(
-    new THREE.TorusGeometry(1.96, 0.036, 10, 48),
+    new THREE.TorusGeometry(1.96, 0.036, 8, 32),
     emeraldPipingMat,
   );
   vaultCrownRingB.rotation.x = Math.PI / 2;
   vaultCrownRingB.position.y = 1.48;
   vaultDomeGroup.add(vaultCrownRingB);
 
-  // Protective Emerald Integrity Canopy over SOC Analyst + Console
   const consoleCanopyGroup = new THREE.Group();
-  consoleCanopyGroup.position.set(stationCenter.x, DECK_SURFACE_Y + 0.08, stationCenter.z);
+  consoleCanopyGroup.position.set(stationCenter.x, DECK_SURFACE_Y + 0.09, stationCenter.z);
   consoleCanopyGroup.visible = false;
   root.add(consoleCanopyGroup);
 
-  const canopyGeo = new THREE.SphereGeometry(1.96, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.48);
+  const canopyGeo = new THREE.SphereGeometry(2.04, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.48);
   const consoleCanopyMat = new THREE.MeshStandardMaterial({
     color: 0x34d399,
     emissive: 0x10b981,
@@ -1348,15 +1277,15 @@ export function createLivingSentinelActors(
     side: THREE.DoubleSide,
   });
   const consoleCanopyMesh = new THREE.Mesh(canopyGeo, consoleCanopyMat);
-  consoleCanopyMesh.position.y = 0.52;
+  consoleCanopyMesh.position.y = 0.56;
   consoleCanopyGroup.add(consoleCanopyMesh);
 
   const consoleCanopyHalo = new THREE.Mesh(
-    new THREE.TorusGeometry(1.72, 0.034, 10, 44),
+    new THREE.TorusGeometry(1.82, 0.034, 8, 32),
     emeraldPipingMat,
   );
   consoleCanopyHalo.rotation.x = Math.PI / 2;
-  consoleCanopyHalo.position.y = 2.12;
+  consoleCanopyHalo.position.y = 2.18;
   consoleCanopyGroup.add(consoleCanopyHalo);
 
   // =========================================================================
@@ -1367,7 +1296,7 @@ export function createLivingSentinelActors(
   let dlpBlend = 0;
   let shieldBlend = 0;
   let probeBlend = 0;
-  let alertnessBlend = 0;
+  let droneEscortBlend = 0;
 
   const orientBeam = (
     beam: BeamPair,
@@ -1386,111 +1315,84 @@ export function createLivingSentinelActors(
     scratchDir.divideScalar(len);
     scratchQuat.setFromUnitVectors(UP_AXIS, scratchDir);
     beam.group.quaternion.copy(scratchQuat);
-    const radiusScale = 0.72 + intensity * 0.45;
+    const radiusScale = 0.72 + intensity * 0.44;
     beam.coreMesh.scale.set(radiusScale, len, radiusScale);
-    beam.sheathMesh.scale.set(radiusScale * 1.15, len, radiusScale * 1.15);
+    beam.sheathMesh.scale.set(radiusScale * 1.18, len, radiusScale * 1.18);
     beam.coreMat.opacity = Math.min(1, 0.55 + intensity * 0.45);
-    beam.sheathMat.opacity = Math.min(0.65, intensity * 0.48);
+    beam.sheathMat.opacity = Math.min(0.66, intensity * 0.48);
   };
 
-  const aimTurretAt = (turret: TurretRig, targetWorld: THREE.Vector3, dt: number) => {
+  const aimTurretAt = (turret: TurretRig, targetWorld: THREE.Vector3, blendDt: number) => {
+    const sy = turret.root.scale.y;
     scratchA.copy(turret.root.position);
-    scratchA.y += turret.yawGroup.position.y + turret.pitchGroup.position.y;
+    scratchA.y += (turret.yawGroup.position.y + turret.pitchGroup.position.y) * sy;
     scratchDir.subVectors(targetWorld, scratchA);
     const horizDist = Math.max(0.001, Math.hypot(scratchDir.x, scratchDir.z));
     const targetYaw = Math.atan2(scratchDir.x, scratchDir.z);
     const targetPitch = -Math.atan2(scratchDir.y, horizDist);
 
-    // Shortest angular delta for yaw
     let dyaw = targetYaw - turret.yawGroup.rotation.y;
     while (dyaw > Math.PI) dyaw -= Math.PI * 2;
     while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-    const alpha = 1 - Math.exp(-14.0 * dt);
+    const alpha = 1 - Math.exp(-16.0 * blendDt);
     turret.yawGroup.rotation.y += dyaw * alpha;
     turret.pitchGroup.rotation.x = dampValue(
       turret.pitchGroup.rotation.x,
       Math.max(-0.65, Math.min(0.55, targetPitch)),
-      14.0,
-      dt,
+      16.0,
+      blendDt,
     );
   };
 
   const update = (input: LivingSentinelUpdateInput): void => {
     const dt = Math.min(0.05, Math.max(0, input.dt));
+    // Wall-time transition step ensures paced SwiftShader clicks settle cleanly inside ~0.5s!
+    const transitionDt = Math.min(0.22, Math.max(dt, input.wallDtSec ?? dt));
     const t = input.elapsedSec;
     const effectivePhase: SentinelActivityPhaseId = input.rugPullActive
       ? "prompt-attack"
       : input.phase;
     const targets = computeActorChoreography(effectivePhase, t);
 
-    // Swap pre-baked CanvasTexture only on phase change
     if (lastAppliedScreenPhase !== effectivePhase) {
       lastAppliedScreenPhase = effectivePhase;
       mainScreenMat.map = consoleTextures[effectivePhase];
       mainScreenMat.needsUpdate = true;
     }
 
-    // Crisp fast transitions so SwiftShader screenshots reflect phase clicks immediately!
-    turretFireBlend = dampValue(turretFireBlend, targets.turretFirePower, 14.0, dt);
-    dlpBlend = dampValue(dlpBlend, targets.dlpScannerActive, 14.0, dt);
-    shieldBlend = dampValue(shieldBlend, targets.shieldDomeOpacity, 12.0, dt);
-    probeBlend = dampValue(probeBlend, targets.probeSurgeWeight, 14.0, dt);
-    alertnessBlend = dampValue(alertnessBlend, targets.analystAlertness, 10.0, dt);
+    turretFireBlend = dampValue(turretFireBlend, targets.turretFirePower, 18.0, transitionDt);
+    dlpBlend = dampValue(dlpBlend, targets.dlpScannerActive, 18.0, transitionDt);
+    shieldBlend = dampValue(shieldBlend, targets.shieldDomeOpacity, 16.0, transitionDt);
+    probeBlend = dampValue(probeBlend, targets.probeSurgeWeight, 18.0, transitionDt);
+    droneEscortBlend = dampValue(droneEscortBlend, targets.droneEscortWeight, 16.0, transitionDt);
 
-    // --- 1. SOC ANALYST BREATHING, GAZE & CONSOLE INTERACTION ---
-    const breath = Math.sin(t * 2.1);
-    torsoGroup.position.y = 1.0 + breath * 0.014;
-    torsoGroup.rotation.x = 0.03 + alertnessBlend * 0.07; // leans attentively in attack mode
-    torsoGroup.rotation.y = Math.sin(t * 0.65) * 0.05;
-
-    // Head glances smoothly between console and tunnel corridor
-    const gazeSweep = Math.sin(t * 0.95) * 0.2 + alertnessBlend * 0.14;
-    headGroup.rotation.y = gazeSweep;
-    headGroup.rotation.x = -0.04 + Math.sin(t * 1.4) * 0.045 - alertnessBlend * 0.03;
-    browsGroup.position.y = 0.264 + alertnessBlend * 0.008;
-
-    // Left arm actively operates illuminated Guardrail Console touch deck (cleanly clear of monitor)
-    const typingSpeed = 4.2 + targets.analystConsoleActivity * 5.2;
-    leftArmGroup.rotation.x = -0.22 - targets.analystConsoleActivity * 0.1 + Math.sin(t * 1.8) * 0.035;
-    leftArmGroup.rotation.z = 0.28 + Math.sin(t * typingSpeed) * 0.035;
-    leftForearmGroup.rotation.x = -0.06 + Math.sin(t * typingSpeed + 0.6) * 0.08;
-
-    // Right arm checks biometric wrist-pad or elevates for Zero-Leak Shield verification
-    rightArmGroup.rotation.x = -0.26 - targets.analystVerifyGesture * 0.42 + Math.cos(t * 1.5) * 0.04;
-    rightArmGroup.rotation.z = -0.14 - targets.analystVerifyGesture * 0.16;
-    rightForearmGroup.rotation.x = -0.16 - targets.analystVerifyGesture * 0.24;
-
-    // Console accent color matches active phase
+    // --- 1. GUARDRAIL POLICY CONSOLE & DAIS TELEMETRY ACCENTS ---
     if (effectivePhase === "prompt-attack") {
-      scratchCol.setHex(0xf43f5e);
       daisRimMat.emissive.setHex(0xf43f5e);
-      keypadMat.emissive.setHex(0x22d3ee);
+      keypadMat.emissive.setHex(0xf43f5e);
       consoleHoloShieldMat.emissive.setHex(0x22d3ee);
     } else if (effectivePhase === "pii-redact") {
-      scratchCol.setHex(0xf59e0b);
       daisRimMat.emissive.setHex(0xf59e0b);
       keypadMat.emissive.setHex(0xf59e0b);
-      consoleHoloShieldMat.emissive.setHex(0xf59e0b);
+      consoleHoloShieldMat.emissive.setHex(0x34d399);
     } else if (effectivePhase === "zero-leak-lock") {
-      scratchCol.setHex(0x34d399);
       daisRimMat.emissive.setHex(0x34d399);
       keypadMat.emissive.setHex(0x34d399);
       consoleHoloShieldMat.emissive.setHex(0xfbbf24);
     } else {
-      scratchCol.setHex(0x10b981);
       daisRimMat.emissive.setHex(0x10b981);
       keypadMat.emissive.setHex(0x10b981);
       consoleHoloShieldMat.emissive.setHex(0x10b981);
     }
     consoleHoloShield.rotation.y = t * 1.35;
-    consoleHoloShield.position.y = 1.62 + Math.sin(t * 2.4) * 0.04;
+    consoleHoloShield.position.y = 1.54 + Math.sin(t * 2.4) * 0.04;
+    daisRimMat.emissiveIntensity = 1.35 + targets.consoleActivity * 0.45 - input.floodBlend * 0.2;
 
     // --- 2. CRIMSON JAGGED ATTACKER PROBES ---
     const probesActive = effectivePhase === "prompt-attack" || effectivePhase === "zero-leak-lock";
-    // Active mid-flight intercept coordinates in open window between Gate L3 & L4 for dual cyan V-beam lock!
-    const interceptX = 0.96 + Math.sin(t * 2.1) * 0.28;
-    const interceptY = 0.42 + Math.cos(t * 2.6) * 0.16;
-    const interceptZ = 0.24 + Math.sin(t * 1.8) * 0.18;
+    const interceptX = -1.95 + Math.sin(t * 2.2) * 0.22;
+    const interceptY = 0.28 + Math.cos(t * 2.6) * 0.14;
+    const interceptZ = 0.12 + Math.sin(t * 1.9) * 0.12;
     scratchTarget.set(interceptX, interceptY, interceptZ);
 
     for (let i = 0; i < probeCount; i++) {
@@ -1501,38 +1403,34 @@ export function createLivingSentinelActors(
       }
 
       if (effectivePhase === "zero-leak-lock") {
-        // Only 2 distant probes deflecting harmlessly off outer Vault Emerald Dome
         if (i >= 2) {
           probe.visible = false;
           continue;
         }
         probe.visible = true;
         const bouncePhase = (t * 0.65 + i * 0.5) % 1;
-        const approachX = 2.6 + Math.sin(bouncePhase * Math.PI) * 1.75;
+        const approachX = 2.6 + Math.sin(bouncePhase * Math.PI) * 1.65;
         const arcY = 0.55 + (i === 0 ? 0.45 : -0.35) + bouncePhase * 0.3;
         const arcZ = (i === 0 ? 0.65 : -0.65) * (1 - bouncePhase * 0.4);
         probe.position.set(approachX, arcY, arcZ);
-        probe.rotation.set(t * 2.4, bouncePhase > 0.5 ? Math.PI : 0, (i === 0 ? 0.3 : -0.3));
+        probe.rotation.set(t * 2.4, bouncePhase > 0.5 ? Math.PI : 0, i === 0 ? 0.3 : -0.3);
         const sc = (1 - Math.abs(bouncePhase - 0.5) * 1.4) * 0.85;
         probe.scale.setScalar(Math.max(0.25, sc));
       } else {
-        // Phase 2: Full Prompt Injection surge intercepted mid-corridor!
         probe.visible = true;
         if (i === 0) {
-          // Lead intercepted probe pinned right inside the twin cyan turret beams!
           probe.position.set(
-            interceptX + Math.sin(t * 28) * 0.04,
-            interceptY + Math.cos(t * 32) * 0.04,
+            interceptX + Math.sin(t * 28) * 0.035,
+            interceptY + Math.cos(t * 32) * 0.035,
             interceptZ,
           );
           probe.rotation.set(t * 5.2, Math.sin(t * 10) * 0.25, Math.cos(t * 12) * 0.2);
           probe.scale.setScalar(1.22);
         } else {
           const cycle = (t * 0.55 + i * 0.19) % 1;
-          // Surge from ingress (-7.2) up to intercept zone (+0.9), then snap/deflect toward quarantine!
-          const px = -7.2 + cycle * 8.2;
-          const py = 0.1 + Math.sin(cycle * 8.5 + i * 1.7) * 0.56;
-          const pz = Math.cos(cycle * 6.5 + i * 2.1) * 0.62;
+          const px = -7.2 + cycle * 6.0;
+          const py = 0.1 + Math.sin(cycle * 8.5 + i * 1.7) * 0.52;
+          const pz = Math.cos(cycle * 6.5 + i * 2.1) * 0.56;
           probe.position.set(px, py, pz);
           probe.rotation.set(t * 2.6 + i, Math.sin(cycle * 6) * 0.2, Math.cos(cycle * 5) * 0.18);
           const sc = 0.85 + Math.sin(cycle * Math.PI) * 0.28;
@@ -1541,78 +1439,339 @@ export function createLivingSentinelActors(
       }
     }
 
-    // --- 3. DUAL EMERALD POLICY INTERCEPTOR TURRETS & CYAN BEAMS ---
+    // --- 3. PRIMARY ACTOR: TWIN ARTICULATED SENTINEL DEFENSE LASER-TURRETS ---
+    turretAlpha.sensorVane.rotation.y = t * (1.2 + targets.turretAlertness * 2.6);
+    turretBeta.sensorVane.rotation.y = -t * (1.1 + targets.turretAlertness * 2.4);
+
     if (effectivePhase === "prompt-attack") {
-      aimTurretAt(turretAlpha, scratchTarget, dt);
-      aimTurretAt(turretBeta, scratchTarget, dt);
-      turretAlpha.collarMat.emissive.setHex(0x22d3ee);
-      turretBeta.collarMat.emissive.setHex(0x22d3ee);
-      turretAlpha.opticMat.emissive.setHex(0x67e8f9);
-      turretBeta.opticMat.emissive.setHex(0x67e8f9);
+      aimTurretAt(turretAlpha, scratchTarget, transitionDt);
+      aimTurretAt(turretBeta, scratchTarget, transitionDt);
+      turretAlpha.collarMat.emissive.setHex(0xf43f5e);
+      turretBeta.collarMat.emissive.setHex(0xf43f5e);
+      turretAlpha.opticMat.emissive.setHex(0xfb7185);
+      turretBeta.opticMat.emissive.setHex(0xfb7185);
+      turretAlpha.railGlowMat.emissive.setHex(0xf43f5e);
+      turretBeta.railGlowMat.emissive.setHex(0x22d3ee);
+
+      const recoil = Math.max(0, Math.sin(t * 26)) * 0.085 * turretFireBlend;
+      turretAlpha.barrelCarriage.position.z = -recoil;
+      turretBeta.barrelCarriage.position.z = -Math.max(0, Math.cos(t * 26)) * 0.085 * turretFireBlend;
     } else if (effectivePhase === "pii-redact") {
-      scratchB.set(targets.dlpScannerPosX, 0.15, 0);
-      aimTurretAt(turretAlpha, scratchB, dt);
-      aimTurretAt(turretBeta, scratchB, dt);
+      scratchB.set(targets.dlpScannerPosX, 0.12, 0.0);
+      aimTurretAt(turretAlpha, scratchB, transitionDt);
+      aimTurretAt(turretBeta, scratchB, transitionDt);
       turretAlpha.collarMat.emissive.setHex(0xf59e0b);
       turretBeta.collarMat.emissive.setHex(0xf59e0b);
-      turretAlpha.opticMat.emissive.setHex(0xfbbf24);
-      turretBeta.opticMat.emissive.setHex(0xfbbf24);
-    } else {
-      // Calm emerald standby patrol sweep
-      turretAlpha.yawGroup.rotation.y = dampValue(
-        turretAlpha.yawGroup.rotation.y,
-        turretAlpha.baseYaw + Math.sin(t * 0.75) * 0.28,
-        5.0,
-        dt,
-      );
-      turretAlpha.pitchGroup.rotation.x = dampValue(turretAlpha.pitchGroup.rotation.x, -0.1, 5.0, dt);
-      turretBeta.yawGroup.rotation.y = dampValue(
-        turretBeta.yawGroup.rotation.y,
-        turretBeta.baseYaw + Math.cos(t * 0.7) * 0.32,
-        5.0,
-        dt,
-      );
-      turretBeta.pitchGroup.rotation.x = dampValue(turretBeta.pitchGroup.rotation.x, 0.08, 5.0, dt);
-      turretAlpha.collarMat.emissive.setHex(0x10b981);
-      turretBeta.collarMat.emissive.setHex(0x10b981);
       turretAlpha.opticMat.emissive.setHex(0x34d399);
       turretBeta.opticMat.emissive.setHex(0x34d399);
-    }
+      turretAlpha.railGlowMat.emissive.setHex(0x10b981);
+      turretBeta.railGlowMat.emissive.setHex(0x10b981);
 
-    // Ensure world matrices updated for exact muzzle beam placement
-    if (effectivePhase === "prompt-attack" && turretFireBlend > 0.15) {
-      turretAlpha.root.updateMatrixWorld(true);
-      turretBeta.root.updateMatrixWorld(true);
-      turretAlpha.muzzleAnchor.getWorldPosition(scratchMuzzleA);
-      turretBeta.muzzleAnchor.getWorldPosition(scratchMuzzleB);
-
-      const pulse = 0.85 + Math.sin(t * 24) * 0.15;
-      orientBeam(beamAlpha, scratchMuzzleA, scratchTarget, turretFireBlend * pulse);
-      orientBeam(beamBeta, scratchMuzzleB, scratchTarget, turretFireBlend * pulse);
-      orientBeam(
-        quarantineTetherBeam,
-        scratchTarget,
-        QUARANTINE_PRISM_POS,
-        turretFireBlend * 0.82,
+      const pulseRecoil = Math.max(0, Math.sin(t * 18)) * 0.045 * turretFireBlend;
+      turretAlpha.barrelCarriage.position.z = -pulseRecoil;
+      turretBeta.barrelCarriage.position.z = -pulseRecoil;
+    } else {
+      turretAlpha.yawGroup.rotation.y = dampValue(
+        turretAlpha.yawGroup.rotation.y,
+        turretAlpha.baseYaw + Math.sin(t * 0.72) * 0.28,
+        7.0,
+        transitionDt,
+      );
+      turretAlpha.pitchGroup.rotation.x = dampValue(
+        turretAlpha.pitchGroup.rotation.x,
+        -0.08 + Math.sin(t * 1.1) * 0.05,
+        7.0,
+        transitionDt,
+      );
+      turretBeta.yawGroup.rotation.y = dampValue(
+        turretBeta.yawGroup.rotation.y,
+        turretBeta.baseYaw + Math.cos(t * 0.68) * 0.34,
+        7.0,
+        transitionDt,
+      );
+      turretBeta.pitchGroup.rotation.x = dampValue(
+        turretBeta.pitchGroup.rotation.x,
+        0.1 + Math.cos(t * 0.95) * 0.06,
+        7.0,
+        transitionDt,
+      );
+      turretAlpha.barrelCarriage.position.z = dampValue(
+        turretAlpha.barrelCarriage.position.z,
+        0,
+        14.0,
+        transitionDt,
+      );
+      turretBeta.barrelCarriage.position.z = dampValue(
+        turretBeta.barrelCarriage.position.z,
+        0,
+        14.0,
+        transitionDt,
       );
 
-      burstGroup.visible = true;
-      burstGroup.position.copy(scratchTarget);
-      const bScale = 0.85 + Math.sin(t * 16) * 0.25;
-      burstRingOuter.scale.setScalar(bScale);
-      burstRingOuter.rotation.set(t * 3.2, t * 2.4, 0);
-      burstRingInner.scale.setScalar(1.15 - Math.sin(t * 16) * 0.2);
-      burstRingInner.rotation.set(-t * 4.1, 0, t * 3.5);
-      burstCore.scale.setScalar(0.8 + Math.sin(t * 20) * 0.28);
-      burstCore.rotation.set(t * 4, t * 3, 0);
+      const accentHex = effectivePhase === "zero-leak-lock" ? 0x34d399 : 0x10b981;
+      turretAlpha.collarMat.emissive.setHex(accentHex);
+      turretBeta.collarMat.emissive.setHex(accentHex);
+      turretAlpha.opticMat.emissive.setHex(0x6ee7b7);
+      turretBeta.opticMat.emissive.setHex(0x6ee7b7);
+      turretAlpha.railGlowMat.emissive.setHex(accentHex);
+      turretBeta.railGlowMat.emissive.setHex(accentHex);
+    }
+
+    const firingAttack = effectivePhase === "prompt-attack" && turretFireBlend > 0.14;
+    const firingDlp = effectivePhase === "pii-redact" && turretFireBlend > 0.14;
+
+    if (firingAttack || firingDlp) {
+      turretAlpha.root.updateMatrixWorld(true);
+      turretBeta.root.updateMatrixWorld(true);
+      turretAlpha.muzzleAnchorL.getWorldPosition(scratchMuzzleAL);
+      turretAlpha.muzzleAnchorR.getWorldPosition(scratchMuzzleAR);
+      turretBeta.muzzleAnchorL.getWorldPosition(scratchMuzzleBL);
+      turretBeta.muzzleAnchorR.getWorldPosition(scratchMuzzleBR);
+
+      if (firingAttack) {
+        beamAlphaL.coreMat.color.setHex(0xffe4e6);
+        beamAlphaL.sheathMat.color.setHex(0xf43f5e);
+        beamAlphaR.coreMat.color.setHex(0xe0f2fe);
+        beamAlphaR.sheathMat.color.setHex(0x22d3ee);
+        beamBetaL.coreMat.color.setHex(0xffe4e6);
+        beamBetaL.sheathMat.color.setHex(0xf43f5e);
+        beamBetaR.coreMat.color.setHex(0xe0f2fe);
+        beamBetaR.sheathMat.color.setHex(0x22d3ee);
+
+        const pulse = 0.85 + Math.sin(t * 24) * 0.15;
+        orientBeam(beamAlphaL, scratchMuzzleAL, scratchTarget, turretFireBlend * pulse);
+        orientBeam(beamAlphaR, scratchMuzzleAR, scratchTarget, turretFireBlend * pulse * 0.92);
+        orientBeam(beamBetaL, scratchMuzzleBL, scratchTarget, turretFireBlend * pulse);
+        orientBeam(beamBetaR, scratchMuzzleBR, scratchTarget, turretFireBlend * pulse * 0.92);
+
+        burstGroup.visible = true;
+        burstGroup.position.copy(scratchTarget);
+        burstRingMat.color.setHex(0x22d3ee);
+        burstCoreMat.color.setHex(0xfb7185);
+        const bScale = 0.85 + Math.sin(t * 16) * 0.25;
+        burstRingOuter.scale.setScalar(bScale);
+        burstRingOuter.rotation.set(t * 3.2, t * 2.4, 0);
+        burstRingInner.scale.setScalar(1.15 - Math.sin(t * 16) * 0.2);
+        burstRingInner.rotation.set(-t * 4.1, 0, t * 3.5);
+        burstCore.scale.setScalar(0.8 + Math.sin(t * 20) * 0.28);
+        burstCore.rotation.set(t * 4, t * 3, 0);
+      } else {
+        beamAlphaL.coreMat.color.setHex(0xecfdf5);
+        beamAlphaL.sheathMat.color.setHex(0x10b981);
+        beamAlphaR.coreMat.color.setHex(0xfef3c7);
+        beamAlphaR.sheathMat.color.setHex(0x34d399);
+        beamBetaL.coreMat.color.setHex(0xecfdf5);
+        beamBetaL.sheathMat.color.setHex(0x10b981);
+        beamBetaR.coreMat.color.setHex(0xfef3c7);
+        beamBetaR.sheathMat.color.setHex(0x34d399);
+
+        scratchC.set(targets.dlpScannerPosX, 0.12 + Math.sin(t * 6) * 0.22, Math.cos(t * 5) * 0.2);
+        const pulse = 0.75 + Math.sin(t * 18) * 0.18;
+        orientBeam(beamAlphaL, scratchMuzzleAL, scratchC, turretFireBlend * pulse);
+        orientBeam(beamAlphaR, scratchMuzzleAR, scratchC, turretFireBlend * pulse * 0.82);
+        orientBeam(beamBetaL, scratchMuzzleBL, scratchC, turretFireBlend * pulse);
+        orientBeam(beamBetaR, scratchMuzzleBR, scratchC, turretFireBlend * pulse * 0.82);
+
+        burstGroup.visible = true;
+        burstGroup.position.copy(scratchC);
+        burstRingMat.color.setHex(0x34d399);
+        burstCoreMat.color.setHex(0xfbbf24);
+        burstRingOuter.scale.setScalar(0.58 + Math.sin(t * 14) * 0.12);
+        burstRingOuter.rotation.set(t * 2.4, t * 1.8, 0);
+        burstRingInner.scale.setScalar(0.68);
+        burstRingInner.rotation.set(-t * 3.0, 0, t * 2.4);
+        burstCore.scale.setScalar(0.48);
+        burstCore.rotation.set(t * 3, t * 2, 0);
+      }
     } else {
-      beamAlpha.group.visible = false;
-      beamBeta.group.visible = false;
-      quarantineTetherBeam.group.visible = false;
+      beamAlphaL.group.visible = false;
+      beamAlphaR.group.visible = false;
+      beamBetaL.group.visible = false;
+      beamBetaR.group.visible = false;
       burstGroup.visible = false;
     }
 
-    // --- 4. AMBER QUARANTINE PRISM ---
+    // --- 4. SECONDARY ACTOR #1: AUTONOMOUS QUARANTINE INTERCEPTOR DRONE ---
+    interceptorDrone.gyroRing.rotation.z = t * (2.6 + droneEscortBlend * 3.8);
+    if (effectivePhase === "prompt-attack") {
+      const escortCycle = (t * 0.42) % 1;
+      const escortLerp = Math.sin(escortCycle * Math.PI);
+      scratchDronePos.set(
+        -1.95 + Math.sin(t * 2.0) * 0.12,
+        0.72 - escortLerp * 0.14 + Math.sin(t * 4.5) * 0.04,
+        0.16 - escortLerp * 1.34,
+      );
+      interceptorDrone.glowMat.emissive.setHex(0xf59e0b);
+      interceptorDrone.eyeMat.emissive.setHex(0xf43f5e);
+      interceptorDrone.beamConeMat.color.setHex(0xf59e0b);
+      interceptorDrone.beamConeMat.opacity = 0.24 + escortLerp * 0.16;
+      interceptorDrone.capturedPayload.visible = true;
+      interceptorDrone.capturedPayload.rotation.set(t * 4.2, t * 3.1, 0);
+
+      for (let p = 0; p < interceptorDrone.prongs.length; p++) {
+        interceptorDrone.prongs[p].rotation.z = dampValue(
+          interceptorDrone.prongs[p].rotation.z,
+          0.34,
+          14.0,
+          transitionDt,
+        );
+      }
+    } else if (effectivePhase === "pii-redact") {
+      scratchDronePos.set(
+        targets.dlpScannerPosX - 0.68,
+        0.82 + Math.sin(t * 2.2) * 0.08,
+        0.22 + Math.cos(t * 1.6) * 0.16,
+      );
+      interceptorDrone.glowMat.emissive.setHex(0xf59e0b);
+      interceptorDrone.eyeMat.emissive.setHex(0x34d399);
+      interceptorDrone.beamConeMat.color.setHex(0xfbbf24);
+      interceptorDrone.beamConeMat.opacity = 0.22;
+      interceptorDrone.capturedPayload.visible = false;
+
+      for (let p = 0; p < interceptorDrone.prongs.length; p++) {
+        interceptorDrone.prongs[p].rotation.z = dampValue(
+          interceptorDrone.prongs[p].rotation.z,
+          0.08,
+          12.0,
+          transitionDt,
+        );
+      }
+    } else if (effectivePhase === "zero-leak-lock") {
+      scratchDronePos.set(
+        -1.95 + Math.sin(t * 0.85) * 0.25,
+        1.08 + Math.sin(t * 1.6) * 0.08,
+        0.48 + Math.cos(t * 0.9) * 0.18,
+      );
+      interceptorDrone.glowMat.emissive.setHex(0x34d399);
+      interceptorDrone.eyeMat.emissive.setHex(0x22d3ee);
+      interceptorDrone.beamConeMat.color.setHex(0x34d399);
+      interceptorDrone.beamConeMat.opacity = 0.18;
+      interceptorDrone.capturedPayload.visible = false;
+
+      for (let p = 0; p < interceptorDrone.prongs.length; p++) {
+        interceptorDrone.prongs[p].rotation.z = dampValue(
+          interceptorDrone.prongs[p].rotation.z,
+          0.0,
+          12.0,
+          transitionDt,
+        );
+      }
+    } else {
+      scratchDronePos.set(
+        -2.25 + Math.sin(t * 0.55) * 2.2,
+        0.78 + Math.sin(t * 1.65) * 0.1,
+        0.24 + Math.cos(t * 0.82) * 0.22,
+      );
+      interceptorDrone.glowMat.emissive.setHex(0x10b981);
+      interceptorDrone.eyeMat.emissive.setHex(0x67e8f9);
+      interceptorDrone.beamConeMat.color.setHex(0x10b981);
+      interceptorDrone.beamConeMat.opacity = 0.16;
+      interceptorDrone.capturedPayload.visible = false;
+
+      for (let p = 0; p < interceptorDrone.prongs.length; p++) {
+        interceptorDrone.prongs[p].rotation.z = dampValue(
+          interceptorDrone.prongs[p].rotation.z,
+          -0.06,
+          12.0,
+          transitionDt,
+        );
+      }
+    }
+
+    const prevX = interceptorDrone.root.position.x;
+    const prevZ = interceptorDrone.root.position.z;
+    const droneAlpha = 1 - Math.exp(-10.0 * transitionDt);
+    interceptorDrone.root.position.lerp(scratchDronePos, droneAlpha);
+    const vx = (interceptorDrone.root.position.x - prevX) / Math.max(0.01, transitionDt);
+    const vz = (interceptorDrone.root.position.z - prevZ) / Math.max(0.01, transitionDt);
+    interceptorDrone.chassisGroup.rotation.z = dampValue(
+      interceptorDrone.chassisGroup.rotation.z,
+      Math.max(-0.24, Math.min(0.24, -vx * 0.08)),
+      8.0,
+      transitionDt,
+    );
+    interceptorDrone.chassisGroup.rotation.x = dampValue(
+      interceptorDrone.chassisGroup.rotation.x,
+      Math.max(-0.24, Math.min(0.24, vz * 0.08)),
+      8.0,
+      transitionDt,
+    );
+    interceptorDrone.chassisGroup.rotation.y =
+      effectivePhase === "prompt-attack" ? Math.PI : Math.sin(t * 0.7) * 0.35;
+
+    if (effectivePhase === "prompt-attack" && turretFireBlend > 0.14) {
+      scratchA.copy(interceptorDrone.root.position);
+      scratchA.y -= 0.28;
+      orientBeam(quarantineTetherBeam, scratchA, QUARANTINE_PRISM_POS, turretFireBlend * 0.9);
+    } else {
+      quarantineTetherBeam.group.visible = false;
+    }
+
+    // --- 5. SECONDARY ACTOR #2: ARTICULATED 6-BLADE HEX-IRIS AIRLOCK SHUTTERS ---
+    const activeCatchIdx =
+      input.catchGateIndex !== undefined
+        ? Math.min(gateCount - 1, Math.max(0, input.catchGateIndex))
+        : 2;
+
+    if (effectivePhase === "zero-leak-lock") {
+      irisEdgeMat.emissive.setHex(0x34d399);
+      irisEdgeMat.emissiveIntensity = 1.9 + Math.sin(t * 4.0) * 0.25;
+      irisBladeMat.emissive.setHex(0x0b2a24);
+      irisBladeMat.emissiveIntensity = 0.45;
+    } else if (effectivePhase === "prompt-attack" || input.blocked) {
+      irisEdgeMat.emissive.setHex(0xf43f5e);
+      irisEdgeMat.emissiveIntensity = 1.85 + Math.sin(t * 8.0) * 0.35;
+      irisBladeMat.emissive.setHex(0x200a14);
+      irisBladeMat.emissiveIntensity = 0.38;
+    } else if (effectivePhase === "pii-redact") {
+      irisEdgeMat.emissive.setHex(0xf59e0b);
+      irisEdgeMat.emissiveIntensity = 1.7;
+      irisBladeMat.emissive.setHex(0x1f1708);
+      irisBladeMat.emissiveIntensity = 0.35;
+    } else {
+      irisEdgeMat.emissive.setHex(0x10b981);
+      irisEdgeMat.emissiveIntensity = 1.3;
+      irisBladeMat.emissive.setHex(0x0b1a28);
+      irisBladeMat.emissiveIntensity = 0.3;
+    }
+
+    let instanceIdx = 0;
+    for (let g = 0; g < gateCount; g++) {
+      const gx = gateXs[g];
+      let targetClosure = targets.hexIrisClosure;
+
+      if (effectivePhase === "prompt-attack" || input.blocked) {
+        targetClosure = g >= activeCatchIdx ? 0.62 : 0.22;
+      } else if (effectivePhase === "pii-redact") {
+        const dist = Math.abs(gx - targets.dlpScannerPosX);
+        targetClosure = dist < 1.8 ? 0.38 - (dist / 1.8) * 0.18 : 0.12;
+      }
+
+      gateIrisStates[g] = dampValue(gateIrisStates[g], targetClosure, 16.0, transitionDt);
+      const c = gateIrisStates[g];
+      // Retracted inside titanium portal frame at c=0; spirals shut to gleaming central hex core at c=0.96!
+      const hingeRadius = 1.62 - 0.24 * c;
+      const swingRad = -0.24 + 0.72 * c;
+
+      for (let b = 0; b < bladesPerGate; b++) {
+        const theta = b * (Math.PI / 3);
+        const hingeY = 0.02 + Math.cos(theta) * hingeRadius;
+        const hingeZ = Math.sin(theta) * hingeRadius;
+        const staggerX = b % 2 === 0 ? -0.028 : 0.028;
+        const rotX = theta + Math.PI / 6 + swingRad;
+
+        scratchA.set(gx + staggerX, hingeY, hingeZ);
+        scratchQuat.setFromAxisAngle(X_AXIS, rotX);
+        scratchMat4.compose(scratchA, scratchQuat, scratchScale);
+        irisBladeInstanced.setMatrixAt(instanceIdx, scratchMat4);
+        irisEdgeInstanced.setMatrixAt(instanceIdx, scratchMat4);
+        instanceIdx += 1;
+      }
+    }
+    irisBladeInstanced.instanceMatrix.needsUpdate = true;
+    irisEdgeInstanced.instanceMatrix.needsUpdate = true;
+
+    // --- 6. AMBER QUARANTINE PRISM ---
     const qBoost = targets.quarantineLockGlow;
     prismMesh.rotation.y = t * (0.45 + qBoost * 0.9);
     prismWire.rotation.y = -t * (0.35 + qBoost * 0.65);
@@ -1625,8 +1784,8 @@ export function createLivingSentinelActors(
     prismMat.emissiveIntensity = 0.6 + qBoost * 1.25;
     trappedCoreMat.emissiveIntensity = 0.75 + qBoost * 1.45;
 
-    // --- 5. SWEEPING AMBER DLP SCANNER RING (Phase 3) ---
-    if (dlpBlend > 0.06) {
+    // --- 7. SWEEPING AMBER DLP SCANNER RING (Phase 3 ONLY — zero ghosting into Phase 4!) ---
+    if (effectivePhase === "pii-redact" && dlpBlend > 0.06) {
       dlpScannerGroup.visible = true;
       dlpScannerGroup.position.x = targets.dlpScannerPosX;
       dlpScannerGroup.rotation.x = t * 1.35;
@@ -1637,40 +1796,51 @@ export function createLivingSentinelActors(
       dlpScannerGroup.visible = false;
     }
 
-    // --- 6. VERIFIED SAFE AGENT TOKEN CAPSULES ---
+    // --- 8. VERIFIED SAFE AGENT TOKEN CAPSULES (2 InstancedMeshes!) ---
     const flowSpeed = targets.safeTokenSpeed * 0.36;
     const dlpScanX = targets.dlpScannerPosX;
     for (let i = 0; i < safeTokenCount; i++) {
-      const unit = safeTokens[i];
-      const frac = (t * flowSpeed + i / safeTokenCount) % 1;
-      const lane = i % 2 === 0 ? 1 : -1;
-      const tx = -7.3 + frac * 13.4; // glides cleanly from ingress through all 5 gates into vault!
-      const ty = 0.12 + lane * 0.34 + Math.sin(frac * 9.0 + i) * 0.14;
-      const tz = lane * 0.38 + Math.cos(frac * 7.5 + i * 1.3) * 0.14;
-
-      // In Prompt Attack, dim & slow half the safe stream so crimson probes dominate visually
-      if (effectivePhase === "prompt-attack" && i >= 5) {
-        unit.group.visible = false;
+      const hiddenInAttack = effectivePhase === "prompt-attack" && i >= 5;
+      if (hiddenInAttack) {
+        scratchA.set(0, -20, 0);
+        scratchC.set(0.0001, 0.0001, 0.0001);
+        scratchMat4.compose(scratchA, scratchQuat.identity(), scratchC);
+        safeTokenCoreInstanced.setMatrixAt(i, scratchMat4);
+        safeTokenHaloInstanced.setMatrixAt(i, scratchMat4);
         continue;
       }
-      unit.group.visible = true;
-      unit.group.position.set(tx, ty, tz);
-      unit.group.rotation.y = Math.sin(t * 2 + i) * 0.12;
-      unit.haloMesh.rotation.x = t * 2.8 + i;
 
-      // In Phase 3 (PII Redact): unredacted amber-red before DLP scanner ring -> pristine emerald-white after!
-      if (effectivePhase === "pii-redact" && tx < dlpScanX) {
-        unit.coreMat.emissive.setHex(0xf59e0b);
-        unit.haloMat.color.setHex(0xfb7185);
-      } else {
-        unit.coreMat.emissive.setHex(0x10b981);
-        unit.haloMat.color.setHex(0x6ee7b7);
-      }
+      const frac = (t * flowSpeed + i / safeTokenCount) % 1;
+      const lane = i % 2 === 0 ? 1 : -1;
+      const tx = -7.3 + frac * 13.4;
+      const ty = 0.12 + lane * 0.34 + Math.sin(frac * 9.0 + i) * 0.14;
+      const tz = lane * 0.38 + Math.cos(frac * 7.5 + i * 1.3) * 0.14;
       const scalePulse = 0.88 + Math.sin(frac * Math.PI) * 0.28;
-      unit.group.scale.setScalar(scalePulse);
+
+      scratchA.set(tx, ty, tz);
+      scratchC.set(scalePulse, scalePulse, scalePulse);
+      scratchQuat.setFromAxisAngle(UP_AXIS, Math.sin(t * 2 + i) * 0.12);
+      scratchMat4.compose(scratchA, scratchQuat, scratchC);
+      safeTokenCoreInstanced.setMatrixAt(i, scratchMat4);
+
+      scratchQuat.setFromAxisAngle(X_AXIS, t * 2.8 + i);
+      scratchMat4.compose(scratchA, scratchQuat, scratchC);
+      safeTokenHaloInstanced.setMatrixAt(i, scratchMat4);
+
+      const unredacted = effectivePhase === "pii-redact" && tx < dlpScanX;
+      safeTokenCoreInstanced.setColorAt(i, unredacted ? colorPiiCore : colorEmeraldCore);
+      safeTokenHaloInstanced.setColorAt(i, unredacted ? colorPiiHalo : colorEmeraldHalo);
+    }
+    safeTokenCoreInstanced.instanceMatrix.needsUpdate = true;
+    safeTokenHaloInstanced.instanceMatrix.needsUpdate = true;
+    if (safeTokenCoreInstanced.instanceColor) {
+      safeTokenCoreInstanced.instanceColor.needsUpdate = true;
+    }
+    if (safeTokenHaloInstanced.instanceColor) {
+      safeTokenHaloInstanced.instanceColor.needsUpdate = true;
     }
 
-    // --- 7. EMERALD INTEGRITY SHIELD DOME (Phase 4 Zero-Leak Lock) ---
+    // --- 9. EMERALD INTEGRITY SHIELD DOME (Phase 4 Zero-Leak Lock) ---
     if (shieldBlend > 0.14) {
       vaultDomeGroup.visible = true;
       vaultDomeMat.opacity = 0.08 + shieldBlend * 0.22;
@@ -1685,16 +1855,12 @@ export function createLivingSentinelActors(
       if (showConsoleCanopy) {
         consoleCanopyMat.opacity = (shieldBlend - 0.3) * 0.26;
         consoleCanopyHalo.rotation.z = t * 0.85;
-        consoleCanopyHalo.position.y = 2.12 + Math.sin(t * 2.2) * 0.05;
+        consoleCanopyHalo.position.y = 2.18 + Math.sin(t * 2.2) * 0.05;
       }
     } else {
       vaultDomeGroup.visible = false;
       consoleCanopyGroup.visible = false;
     }
-
-    // Subtle flood-mode contrast adjustment (no allocations)
-    skinMat.emissiveIntensity = 0.22 - input.floodBlend * 0.08;
-    scratchC.setScalar(1); // keep scratch used cleanly
   };
 
   return { root, update };

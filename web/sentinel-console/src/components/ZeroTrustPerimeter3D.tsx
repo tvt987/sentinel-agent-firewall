@@ -317,10 +317,10 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     const stopIdx = Math.min(4, Math.max(0, s.interceptLayerIndex));
     const phaseSpec = getActivityPhaseSpec(s.activityPhase);
 
-    if (pickId === "soc-analyst") {
+    if (pickId === "guardrail-console") {
       return {
         id: pickId,
-        title: s.labels.socAnalystTitle,
+        title: s.labels.guardrailConsoleTitle,
         status: s.locale === "vi" ? phaseSpec.statusBadgeVi : phaseSpec.statusBadgeEn,
         detail: `${phaseSpec.consoleHeadline} · ${phaseSpec.consoleSubline}`,
         tone:
@@ -333,15 +333,46 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     }
 
     if (pickId === "interceptor-turret") {
-      const firing = s.activityPhase === "prompt-attack" || blocked;
+      const firingAttack = s.activityPhase === "prompt-attack" || blocked;
+      const firingDlp = s.activityPhase === "pii-redact";
       return {
         id: pickId,
         title: s.labels.interceptorTurretTitle,
-        status: firing ? "CYAN BEAM LOCK" : "ARMED PATROL",
-        detail: firing
-          ? "Dual emerald turrets neutralizing crimson jailbreak probes mid-flight"
-          : "Autonomous policy interceptors tracking tunnel corridor",
-        tone: firing ? "crimson" : "emerald",
+        status: firingAttack
+          ? "CRIMSON-CYAN LOCK"
+          : firingDlp
+            ? "EMERALD SCRUB ARC"
+            : s.activityPhase === "zero-leak-lock"
+              ? "LOCKDOWN SENTRY"
+              : "ARMED PATROL",
+        detail: firingAttack
+          ? "Twin obsidian-emerald laser-turrets neutralizing jailbreak probes mid-flight"
+          : firingDlp
+            ? "Twin optical barrels firing emerald redaction arcs along the DLP ring"
+            : "Automated twin-barrel optical defense battery guarding Gates L1-L5",
+        tone: firingAttack ? "crimson" : firingDlp ? "amber" : "emerald",
+      };
+    }
+
+    if (pickId === "interceptor-drone") {
+      const escorting = s.activityPhase === "prompt-attack" || blocked;
+      const scrubbing = s.activityPhase === "pii-redact";
+      return {
+        id: pickId,
+        title: s.labels.interceptorDroneTitle,
+        status: escorting
+          ? "QUARANTINE ESCORT"
+          : scrubbing
+            ? "DLP WINGMAN"
+            : s.activityPhase === "zero-leak-lock"
+              ? "OVERWATCH HOLD"
+              : "CORRIDOR PATROL",
+        detail: escorting
+          ? "Hex-ring interceptor clamping red payload and delivering to Amber Quarantine Prism"
+          : scrubbing
+            ? "Hovering hex-ring drone verifying redacted egress beside the DLP ring"
+            : "Autonomous hex-ring patrol drone sweeping through the 5 optical airlock frames",
+        tone: escorting ? "crimson" : scrubbing ? "amber" : "emerald",
       };
     }
 
@@ -939,9 +970,10 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     const sparkInstanced = new THREE.InstancedMesh(sparkGeo, sparkMat, sparkCount);
     scene.add(sparkInstanced);
 
-    // 12. Wave 18 Living World Actors (SOC Analyst + Console, Interceptor Turrets + Cyan Beams,
-    //     Crimson Jagged Attacker Probes, Amber Quarantine Prism, Verified Safe Tokens,
-    //     Amber DLP Scanner Ring, and Emerald Integrity Shield Dome — emissive + IBL lighting only!)
+    // 12. Wave 21C Automated Non-Human Defense Hardware (Twin Sentinel Defense Laser-Turrets,
+    //     Guardrail Policy Console, Autonomous Hex-Ring Quarantine Interceptor Drone,
+    //     5-Gate Mechanical Hex-Iris Airlock Shutters, Crimson Attacker Probes, Amber Quarantine
+    //     Prism, Verified Safe Tokens, Amber DLP Scanner Ring, and Emerald Integrity Shield Dome)
     const livingActors = createLivingSentinelActors({
       scene,
       registry,
@@ -952,6 +984,7 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         obsidianMat,
       },
       pickableTargets,
+      gateXs: GATE_XS,
     });
 
     const canvas = runtime.renderer.domElement;
@@ -1305,10 +1338,13 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
 
       livingActors.update({
         dt,
+        wallDtSec,
         elapsedSec: t,
         phase: s.activityPhase,
         floodBlend,
         rugPullActive: s.rugPullActive,
+        blocked,
+        catchGateIndex: catchIdx,
       });
 
       // Sync 4-Stop Guided Cinematic Camera Tour state (zero rAF setState except on stop boundary!)

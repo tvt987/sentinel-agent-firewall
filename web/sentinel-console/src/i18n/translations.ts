@@ -91,8 +91,9 @@ export interface TranslationCatalog {
     livingDefenseTitle: string;
     autoCycleOn: string;
     autoCycleOff: string;
-    socAnalystTitle: string;
+    guardrailConsoleTitle: string;
     interceptorTurretTitle: string;
+    interceptorDroneTitle: string;
     tourBtn: string;
     tourActivePrefix: string;
     tourStopBtn: string;
@@ -312,8 +313,9 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
       livingDefenseTitle: "AI FIREWALL LIVING DEFENSE",
       autoCycleOn: "Auto: ON",
       autoCycleOff: "Auto: OFF",
-      socAnalystTitle: "AI SOC ANALYST & CONSOLE",
-      interceptorTurretTitle: "POLICY INTERCEPTOR TURRET",
+      guardrailConsoleTitle: "GUARDRAIL POLICY CONSOLE",
+      interceptorTurretTitle: "SENTINEL DEFENSE LASER-TURRET",
+      interceptorDroneTitle: "QUARANTINE INTERCEPTOR DRONE",
       tourBtn: "Tour",
       tourActivePrefix: "Tour",
       tourStopBtn: "Exit",
@@ -534,8 +536,9 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
       livingDefenseTitle: "PHÒNG THỦ AI TRỰC QUAN",
       autoCycleOn: "Tự động: BẬT",
       autoCycleOff: "Tự động: TẮT",
-      socAnalystTitle: "CHUYÊN GIA SOC & BÀN CHỈ HUY",
-      interceptorTurretTitle: "THÁP PHÁO ĐÁNH CHẶN CHÍNH SÁCH",
+      guardrailConsoleTitle: "BÀN CHÍNH SÁCH GUARDRAIL",
+      interceptorTurretTitle: "THÁP PHÁO LASER SENTINEL",
+      interceptorDroneTitle: "DRONE ÁP GIẢI CÁCH LY",
       tourBtn: "Tham Quan",
       tourActivePrefix: "Tham Quan",
       tourStopBtn: "Thoát",

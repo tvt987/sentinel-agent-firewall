@@ -29,14 +29,14 @@ Giao diện được thiết kế theo bố cục 4 vùng rõ ràng, đảm bả
 - **Kéo chuột trái (Drag Orbit)**: Xoay góc nhìn ngang (`yaw` giới hạn `-0.65` đến `+0.65 rad`) và góc nghiêng (`pitch` từ `-0.22` đến `+0.45 rad`) với giảm chấn hàm mũ mượt mà (`dampValue`).
 - **Phóng to / Thu nhỏ an toàn (Modifier-Gated Zoom)**: Giữ `Ctrl`, `Cmd` hoặc `Alt` + cuộn chuột (hoặc bấm nút **+** / **-** trên HUD) để zoom. Cuộn chuột bình thường luôn lướt trang web tự nhiên, tuyệt đối không gây bẫy cuộn (Rule 12 Anti-Scroll-Trap).
 - **4 Góc Máy Cài Sẵn (Camera Presets)**:
-  - `Tunnel Hero` (`Hầm 3D`): Toàn cảnh hầm quang 5 cổng, chuyên gia SOC và Két Lõi LLM.
+  - `Tunnel Hero` (`Hầm 3D`): Toàn cảnh hầm quang 5 cổng, cặp tháp pháo laser Sentinel, drone lục giác và Két Lõi LLM.
   - `Gate Macro` (`Cận cổng`): Phóng cận cảnh cổng quang đang chặn tấn công hoặc cổng được chọn.
   - `LLM Vault` (`Lõi LLM`): Tập trung vào Két Lõi LLM bọc giáp 3 vòng Gimbal (đồng thời chuyển bàn kỹ thuật sang tab `MCP Pinning`).
   - `Top-Down` (`Mặt bằng`): Góc nhìn trực giao từ trên xuống toàn bộ hành lang quang học và buồng cách ly.
 - **Chuyển Đổi Ánh Sáng (Dual PMREM Lighting)**: Bấm `Lighting: NORAD` / `Lighting: Flood` để hoán đổi giữa chế độ hầm ngầm NORAD tương phản cao (`ObsidianLabPMREM`) và chế độ đèn soi chẩn đoán sáng rõ (`DiagnosticFloodPMREM`).
 - **Mặt Cắt Kiến Trúc (Section Cutaway)**: Bấm `Cutaway` (`Mặt cắt`) để kích hoạt shader `VaultSectionCutawayGLSL`, cắt mở vòm giáp buồng cách ly và mái hầm mà không dùng `renderer.clippingPlanes`.
 - **Soi & Bấm Trực Tiếp Vật Thể 3D (Raycast Picking)**:
-  - Di chuột qua **Cổng L1..L5**, **Buồng Cách Ly**, **Két Lõi LLM**, **Chuyên gia SOC** hoặc **Tháp pháo đánh chặn** để hiển thị thẻ telemetry nổi ngay tại vị trí con trỏ.
+  - Di chuột qua **Cổng L1..L5**, **Buồng Cách Ly**, **Két Lõi LLM**, **Bàn Guardrail**, **Drone Áp Giải Cách Ly** hoặc **Tháp Pháo Laser Sentinel** để hiển thị thẻ telemetry nổi ngay tại vị trí con trỏ.
   - Bấm vào từng Cổng 3D (hoặc 5 chip `L1 NORM`..`L5 HITL` ở đáy sân khấu) để lọc riêng thông tin của cổng đó trên thanh bên phải.
   - Bấm vào **Buồng Cách Ly** để bật/tắt mặt cắt; bấm vào **Két Lõi LLM** để chuyển sang góc máy `LLM Vault`.
 - **Tạm Dừng / Tiếp Tục 3D**: Bấm vào viên `FPS` ở góc trên phải sân khấu (hoặc nhấn phím `Space`).
@@ -49,10 +49,10 @@ Thanh **AI FIREWALL LIVING DEFENSE** ở đáy sân khấu 3D điều khiển b�
 
 | Pha / Phase | Tên Hiển Thị (VI / EN) | Preset Liên Kết | Hoạt Cảnh Living World 3D |
 | :--- | :--- | :--- | :--- |
-| **Step 1** | `1. Lưu Lượng Agent Sạch` / `1. Safe Traffic` | `benign-clean` | 10 con thoi token ngọc lục bảo lướt qua 5 cổng quang mở; chuyên gia SOC theo dõi màn hình `NOMINAL`; hai tháp pháo tuần tra êm dịu. |
-| **Step 2** | `2. Chặn Prompt Injection` / `2. Prompt Attack` | `indirect-rag` | 6 đầu dò tiêm lệnh màu đỏ lao vào hành lang; Tháp pháo Alpha & Beta khóa mục tiêu bắn tia cyan kép, tạo vòng sóng xung kích và tia neo hổ phách nhốt payload vào Lăng Kính Cách Ly. |
-| **Step 3** | `3. Ẩn Dữ Liệu Nhạy Cảm` / `3. PII Redact` | `pii-secret` | Vòng quét DLP hổ phách trượt dọc theo trục X (`sin(t * 1.15) * 4.0`) quét luồng dữ liệu, che ẩn khóa API, CCCD và email theo thời gian thực. |
-| **Step 4** | `4. Khiên Zero-Trust 100%` / `4. Zero-Leak Lock` | `benign-clean` | Vòm Khiên Toàn Vẹn ngọc lục bảo bao phủ Két Lõi LLM lẫn bục chỉ huy SOC; đầu dò bị đánh bật bên ngoài, màn hình xác nhận `0.00% BYPASS`. |
+| **Step 1** | `1. Lưu Lượng Agent Sạch` / `1. Safe Traffic` | `benign-clean` | 10 con thoi token ngọc lục bảo lướt qua 5 cổng mống mắt mở; cặp tháp pháo laser Sentinel và drone lục giác tuần tra hành lang êm dịu. |
+| **Step 2** | `2. Chặn Prompt Injection` / `2. Prompt Attack` | `indirect-rag` | 6 đầu dò tiêm lệnh đỏ lao vào hành lang; cặp tháp pháo Sentinel bắn tia đỏ-lam kép tạo vòng xung kích, cánh chớp mống mắt siết hẹp và drone lục giác áp giải payload vào Lăng Kính Cách Ly. |
+| **Step 3** | `3. Ẩn Dữ Liệu Nhạy Cảm` / `3. PII Redact` | `pii-secret` | Vòng quét DLP hổ phách trượt dọc theo trục X (`sin(t * 1.15) * 3.8`) cùng cặp tháp pháo bắn tia lọc ngọc lục bảo và drone xác thực đầu ra sạch PII theo thời gian thực. |
+| **Step 4** | `4. Khiên Zero-Trust 100%` / `4. Zero-Leak Lock` | `benign-clean` | 30 cánh chớp mống mắt lục giác xoay khóa kín cả 5 cổng quang cùng Vòm Khiên Toàn Vẹn ngọc lục bảo phủ Két Lõi LLM và bục pháo ở ngưỡng `0.00% BYPASS`. |
 
 - Bấm trực tiếp vào bất kỳ pha nào (`1`..`4`) sẽ chuyển sang điều khiển thủ công (`Auto: OFF`) và đồng bộ ngay báo cáo kiểm tra tương ứng.
 - Bấm nút `Auto: ON / OFF` để bật lại chu kỳ tự động.
