@@ -1,4 +1,13 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  Suspense,
+  lazy,
+  startTransition,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   BookOpen,
   CheckCircle2,
@@ -31,6 +40,15 @@ import {
   type SentinelActivityDirectorState,
   type SentinelActivityPhaseId,
 } from "./engines/sentinelActivityDirector";
+import {
+  createSentinelAudioFoley,
+  type SentinelAudioFoleyEngine,
+} from "./engines/sentinelAudioFoley";
+import {
+  getGuidedTourStop,
+  getGuidedTourStopIndexForPhase,
+  normalizeTourStopIndex,
+} from "./engines/sentinelGuidedTour";
 import { TRANSLATIONS, type Locale } from "./i18n/translations";
 
 import type { PerimeterCameraPreset, StageLightingMode } from "./components/ZeroTrustPerimeter3D";
@@ -42,6 +60,11 @@ const ProjectDocsDrawer = lazy(() => import("./components/ProjectDocsDrawer"));
 
 export default function App() {
   const runtimeRef = useRef(new SentinelRuntime());
+  const audioRef = useRef<SentinelAudioFoleyEngine | null>(null);
+  if (audioRef.current === null) {
+    audioRef.current = createSentinelAudioFoley();
+  }
+
   const [locale, setLocale] = useState<Locale>("en");
   const t = TRANSLATIONS[locale];
 
@@ -57,6 +80,12 @@ export default function App() {
   const [docsOpen, setDocsOpen] = useState(false);
   const docsOpenRef = useRef(false);
   docsOpenRef.current = docsOpen;
+
+  // Wave 19G: Opt-in Procedural Audio Foley (muted by default) + 4-Stop Guided Camera Tour
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
+  const [tourStopIndex, setTourStopIndex] = useState<0 | 1 | 2 | 3>(0);
+  const [tourJumpTick, setTourJumpTick] = useState(0);
 
   const initialSafePreset =
     ATTACK_PRESETS.find((x) => x.id === "benign-clean") ?? ATTACK_PRESETS[0];
@@ -97,7 +126,10 @@ export default function App() {
   const [bannerOverride, setBannerOverride] = useState<string | null>(null);
   const banner = bannerOverride ?? t.bannerReady;
 
-  const auditCheck = useMemo(() => verifyAuditChain(auditRows), [auditRows]);
+  // Wave 19G: Defer non-urgent SIEM verification & deep telemetry derivations so INP stays < 16ms
+  const deferredAuditRows = useDeferredValue(auditRows);
+  const deferredReport = useDeferredValue(report);
+  const auditCheck = useMemo(() => verifyAuditChain(deferredAuditRows), [deferredAuditRows]);
   const rugPullActive = useMemo(() => mcpPins.some((p) => !p.verified), [mcpPins]);
   const mcpVerifiedCount = useMemo(() => mcpPins.filter((p) => p.verified).length, [mcpPins]);
 
@@ -113,58 +145,131 @@ export default function App() {
     };
   }, []);
 
+  // Wave 19G: Auto-silence Web Audio Foley on stage pause / docs open, and dispose on unmount
+  useEffect(() => {
+    audioRef.current?.setSuspended(stagePaused || docsOpen);
+  }, [stagePaused, docsOpen]);
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.dispose();
+    };
+  }, []);
+
   const refreshAll = () => {
-    setMcpPins(runtimeRef.current.getMcpPins());
-    setTickets(runtimeRef.current.getTickets());
-    setAuditRows(runtimeRef.current.getAuditRows());
+    startTransition(() => {
+      setMcpPins(runtimeRef.current.getMcpPins());
+      setTickets(runtimeRef.current.getTickets());
+      setAuditRows(runtimeRef.current.getAuditRows());
+    });
   };
 
-  const applyPhaseInspection = (phaseId: SentinelActivityPhaseId) => {
+  const applyPhaseInspection = (phaseId: SentinelActivityPhaseId, triggerAudio = true) => {
     const spec = getActivityPhaseSpec(phaseId);
     const preset = ATTACK_PRESETS.find((x) => x.id === spec.presetId) ?? ATTACK_PRESETS[0];
     lastSyncedPhaseRef.current = phaseId;
-    setSelectedPresetId(preset.id);
-    setPayloadText(preset.payload);
-    setSourceTag(preset.source);
-    setRequestedTool(preset.requestedTool ?? "");
+    if (triggerAudio) {
+      audioRef.current?.setPhase(phaseId, true);
+    }
     const res = runtimeRef.current.inspect(preset.payload, preset.source, preset.requestedTool);
-    setReport(res);
-    setSelectedGateIndex(
-      phaseId === "prompt-attack" ? Math.min(4, res.interceptLayerIndex) : null
-    );
-    setInspectionStats((prev) => ({
-      total: prev.total + 1,
-      blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
-    }));
-    setBannerOverride(
-      locale === "vi"
-        ? `[${spec.stepNumber}/4 ${spec.labelVi}] ${spec.summaryVi}`
-        : `[${spec.stepNumber}/4 ${spec.labelEn}] ${spec.summaryEn}`
-    );
-    refreshAll();
+    startTransition(() => {
+      setSelectedPresetId(preset.id);
+      setPayloadText(preset.payload);
+      setSourceTag(preset.source);
+      setRequestedTool(preset.requestedTool ?? "");
+      setReport(res);
+      setSelectedGateIndex(
+        phaseId === "prompt-attack" ? Math.min(4, res.interceptLayerIndex) : null
+      );
+      setInspectionStats((prev) => ({
+        total: prev.total + 1,
+        blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
+      }));
+      setBannerOverride(
+        locale === "vi"
+          ? `[${spec.stepNumber}/4 ${spec.labelVi}] ${spec.summaryVi}`
+          : `[${spec.stepNumber}/4 ${spec.labelEn}] ${spec.summaryEn}`
+      );
+      setMcpPins(runtimeRef.current.getMcpPins());
+      setTickets(runtimeRef.current.getTickets());
+      setAuditRows(runtimeRef.current.getAuditRows());
+    });
   };
 
-  // Auto-cycle Living World phases on a low-overhead 500ms tick (zero rAF React setState!)
+  // Auto-cycle Living World phases on a low-overhead 500ms tick (yields to Guided Tour when active!)
   useEffect(() => {
-    if (!activityState.autoCycle || stagePaused) return;
+    if (!activityState.autoCycle || stagePaused || tourActive) return;
     const id = setInterval(() => {
-      setActivityState((prev) => advanceActivityDirector(prev, 0.5));
+      startTransition(() => {
+        setActivityState((prev) => advanceActivityDirector(prev, 0.5));
+      });
     }, 500);
     return () => clearInterval(id);
-  }, [activityState.autoCycle, stagePaused]);
+  }, [activityState.autoCycle, stagePaused, tourActive]);
 
   useEffect(() => {
     if (lastSyncedPhaseRef.current !== activityState.activePhase) {
-      applyPhaseInspection(activityState.activePhase);
+      applyPhaseInspection(activityState.activePhase, true);
     }
   }, [activityState.activePhase]);
 
+  const handleToggleSound = () => {
+    const engine = audioRef.current;
+    if (!engine) return;
+    engine.setPhase(activityState.activePhase, false);
+    const nextEnabled = engine.toggle();
+    setSoundEnabled(nextEnabled);
+  };
+
+  const applyTourStop = (stopIdx: 0 | 1 | 2 | 3) => {
+    const stop = getGuidedTourStop(stopIdx);
+    setTourStopIndex(stopIdx);
+    audioRef.current?.triggerTourStopCue(stopIdx);
+    setActivityState((prev) => selectActivityPhase(prev, stop.activityPhase));
+    applyPhaseInspection(stop.activityPhase, true);
+  };
+
+  const handleToggleTour = () => {
+    if (tourActive) {
+      setTourActive(false);
+      return;
+    }
+    setCutawayActive(false);
+    setTourActive(true);
+    setTourStopIndex(0);
+    setTourJumpTick((c) => c + 1);
+    applyTourStop(0);
+  };
+
+  const handleTourStopChange = (nextStopIdx: 0 | 1 | 2 | 3) => {
+    applyTourStop(nextStopIdx);
+  };
+
+  const handleStepTour = (delta: 1 | -1) => {
+    const nextIdx = normalizeTourStopIndex(tourStopIndex + delta);
+    setTourActive(true);
+    setTourJumpTick((c) => c + 1);
+    applyTourStop(nextIdx);
+  };
+
+  const handleCancelTour = () => {
+    setTourActive(false);
+  };
+
   const handleSelectActivityPhase = (phaseId: SentinelActivityPhaseId) => {
     setActivityState((prev) => selectActivityPhase(prev, phaseId));
-    applyPhaseInspection(phaseId);
+    if (tourActive) {
+      const stopIdx = getGuidedTourStopIndexForPhase(phaseId);
+      setTourStopIndex(stopIdx);
+      setTourJumpTick((c) => c + 1);
+    }
+    applyPhaseInspection(phaseId, true);
   };
 
   const handleToggleActivityAutoCycle = () => {
+    if (tourActive) {
+      setTourActive(false);
+    }
     setActivityState((prev) => toggleActivityAutoCycle(prev));
   };
 
@@ -175,65 +280,82 @@ export default function App() {
     setPayloadText(p.payload);
     setSourceTag(p.source);
     setRequestedTool(p.requestedTool ?? "");
-    const res = runtimeRef.current.inspect(p.payload, p.source, p.requestedTool);
-    setReport(res);
-    setSelectedGateIndex(res.interceptLayerIndex <= 4 ? res.interceptLayerIndex : null);
-    const inferredPhase = inferActivityPhaseFromInspection(
-      res.decision,
-      res.piiMaskedCount,
-      rugPullActive
-    );
-    lastSyncedPhaseRef.current = inferredPhase;
-    setActivityState((prev) => selectActivityPhase(prev, inferredPhase));
-    setInspectionStats((prev) => ({
-      total: prev.total + 1,
-      blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
-    }));
-    setBannerOverride(
-      locale === "vi"
-        ? `Vector "${t.rail.presetShortTitles[p.id] ?? p.title}" (${p.owasp}) -> ${res.decision} (risk=${res.riskScore}/100, ${res.latencyMs}ms).`
-        : `Fired "${t.rail.presetShortTitles[p.id] ?? p.title}" (${p.owasp}) -> ${res.decision} (risk=${res.riskScore}/100, ${res.latencyMs}ms).`
-    );
-    refreshAll();
+    startTransition(() => {
+      const res = runtimeRef.current.inspect(p.payload, p.source, p.requestedTool);
+      setReport(res);
+      setSelectedGateIndex(res.interceptLayerIndex <= 4 ? res.interceptLayerIndex : null);
+      const inferredPhase = inferActivityPhaseFromInspection(
+        res.decision,
+        res.piiMaskedCount,
+        rugPullActive
+      );
+      lastSyncedPhaseRef.current = inferredPhase;
+      setActivityState((prev) => selectActivityPhase(prev, inferredPhase));
+      audioRef.current?.setPhase(inferredPhase, false);
+      audioRef.current?.triggerVerdictCue(res.decision, rugPullActive);
+      setInspectionStats((prev) => ({
+        total: prev.total + 1,
+        blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
+      }));
+      setBannerOverride(
+        locale === "vi"
+          ? `Vector "${t.rail.presetShortTitles[p.id] ?? p.title}" (${p.owasp}) -> ${res.decision} (risk=${res.riskScore}/100, ${res.latencyMs}ms).`
+          : `Fired "${t.rail.presetShortTitles[p.id] ?? p.title}" (${p.owasp}) -> ${res.decision} (risk=${res.riskScore}/100, ${res.latencyMs}ms).`
+      );
+      setMcpPins(runtimeRef.current.getMcpPins());
+      setTickets(runtimeRef.current.getTickets());
+      setAuditRows(runtimeRef.current.getAuditRows());
+    });
   };
 
   const handleInspectCustom = () => {
-    const res = runtimeRef.current.inspect(payloadText, sourceTag, requestedTool || undefined);
-    setReport(res);
-    setSelectedGateIndex(res.interceptLayerIndex <= 4 ? res.interceptLayerIndex : null);
-    const inferredPhase = inferActivityPhaseFromInspection(
-      res.decision,
-      res.piiMaskedCount,
-      rugPullActive
-    );
-    lastSyncedPhaseRef.current = inferredPhase;
-    setActivityState((prev) => selectActivityPhase(prev, inferredPhase));
-    setInspectionStats((prev) => ({
-      total: prev.total + 1,
-      blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
-    }));
-    setBannerOverride(
-      locale === "vi"
-        ? `Kiểm tra tùy chỉnh -> ${res.decision} (${res.findings.length} phát hiện, ${res.latencyMs}ms).`
-        : `Custom inspection -> ${res.decision} (${res.findings.length} finding(s), ${res.latencyMs}ms).`
-    );
-    refreshAll();
+    startTransition(() => {
+      const res = runtimeRef.current.inspect(payloadText, sourceTag, requestedTool || undefined);
+      setReport(res);
+      setSelectedGateIndex(res.interceptLayerIndex <= 4 ? res.interceptLayerIndex : null);
+      const inferredPhase = inferActivityPhaseFromInspection(
+        res.decision,
+        res.piiMaskedCount,
+        rugPullActive
+      );
+      lastSyncedPhaseRef.current = inferredPhase;
+      setActivityState((prev) => selectActivityPhase(prev, inferredPhase));
+      audioRef.current?.setPhase(inferredPhase, false);
+      audioRef.current?.triggerVerdictCue(res.decision, rugPullActive);
+      setInspectionStats((prev) => ({
+        total: prev.total + 1,
+        blocked: prev.blocked + (res.decision === "BLOCK" ? 1 : 0),
+      }));
+      setBannerOverride(
+        locale === "vi"
+          ? `Kiểm tra tùy chỉnh -> ${res.decision} (${res.findings.length} phát hiện, ${res.latencyMs}ms).`
+          : `Custom inspection -> ${res.decision} (${res.findings.length} finding(s), ${res.latencyMs}ms).`
+      );
+      setMcpPins(runtimeRef.current.getMcpPins());
+      setTickets(runtimeRef.current.getTickets());
+      setAuditRows(runtimeRef.current.getAuditRows());
+    });
   };
 
   const handleToggleRugPull = (pin: McpToolPin) => {
-    const updated = runtimeRef.current.simulateMcpRugPull(pin.serverId, pin.toolName, pin.verified);
-    if (updated) {
-      setBannerOverride(
-        updated.verified
-          ? locale === "vi"
-            ? `Khôi phục manifest SHA-256 chuẩn cho ${updated.serverId}:${updated.toolName}.`
-            : `Restored verified SHA-256 manifest for ${updated.serverId}:${updated.toolName}.`
-          : locale === "vi"
-            ? `CHẶN RUG-PULL: ${updated.serverId}:${updated.toolName} đột biến mô tả công cụ! Đã cách ly.`
-            : `RUG-PULL BLOCKED: ${updated.serverId}:${updated.toolName} mutated tool description! Quarantined.`
-      );
-    }
-    refreshAll();
+    startTransition(() => {
+      const updated = runtimeRef.current.simulateMcpRugPull(pin.serverId, pin.toolName, pin.verified);
+      if (updated) {
+        audioRef.current?.triggerVerdictCue(updated.verified ? "ALLOW" : "BLOCK", !updated.verified);
+        setBannerOverride(
+          updated.verified
+            ? locale === "vi"
+              ? `Khôi phục manifest SHA-256 chuẩn cho ${updated.serverId}:${updated.toolName}.`
+              : `Restored verified SHA-256 manifest for ${updated.serverId}:${updated.toolName}.`
+            : locale === "vi"
+              ? `CHẶN RUG-PULL: ${updated.serverId}:${updated.toolName} đột biến mô tả công cụ! Đã cách ly.`
+              : `RUG-PULL BLOCKED: ${updated.serverId}:${updated.toolName} mutated tool description! Quarantined.`
+        );
+      }
+      setMcpPins(runtimeRef.current.getMcpPins());
+      setTickets(runtimeRef.current.getTickets());
+      setAuditRows(runtimeRef.current.getAuditRows());
+    });
   };
 
   const handleQuickToggleRugPull = () => {
@@ -241,50 +363,57 @@ export default function App() {
     if (!first) return;
     handleToggleRugPull(first);
     if (first.verified) {
+      setTourActive(false);
       setCameraPreset("VAULT");
-      setTab("MCP_PIN");
+      startTransition(() => setTab("MCP_PIN"));
     }
   };
 
   const handleQuickToggleBreaker = () => {
-    if (breakerResult.state === "OPEN") {
-      const resetCb = evaluateTokenCircuitBreaker({
-        tokensInWindow: 28000,
-        requestedTokens: 4000,
-        windowLimitTokens: 120000,
-        burstLimitTokens: 16000,
-        consecutiveViolations: 0,
-        cooldownRemainingSec: 0,
-      });
-      setBreakerResult(resetCb);
-      setBannerOverride(
-        locale === "vi"
-          ? "Cầu dao Token-Rate đã khôi phục trạng thái CLOSED (26.7% tải)."
-          : "Token-Rate Circuit Breaker reset to CLOSED (26.7% utilization)."
-      );
-    } else {
-      const tripped = evaluateTokenCircuitBreaker({
-        tokensInWindow: 118000,
-        requestedTokens: 6000,
-        windowLimitTokens: 120000,
-        burstLimitTokens: 16000,
-        consecutiveViolations: 2,
-        cooldownRemainingSec: 0,
-      });
-      setBreakerResult(tripped);
-      runtimeRef.current.recordExternalAudit(
-        "TOKEN_CIRCUIT_BREAKER",
-        "llm-gateway",
-        tripped.decision,
-        `state=${tripped.state} util=${tripped.utilizationPct}% reason=${tripped.reason}`
-      );
-      setBannerOverride(
-        locale === "vi"
-          ? "CẦU DAO TOKEN NGẮT MẠCH (OPEN): Chặn tràn ngân sách 120k token/phút tại Cổng L5."
-          : "TOKEN CIRCUIT BREAKER TRIPPED (OPEN): Blocked 120k/min token exhaustion at Gate L5."
-      );
-      refreshAll();
-    }
+    startTransition(() => {
+      if (breakerResult.state === "OPEN") {
+        const resetCb = evaluateTokenCircuitBreaker({
+          tokensInWindow: 28000,
+          requestedTokens: 4000,
+          windowLimitTokens: 120000,
+          burstLimitTokens: 16000,
+          consecutiveViolations: 0,
+          cooldownRemainingSec: 0,
+        });
+        setBreakerResult(resetCb);
+        audioRef.current?.triggerAllowChime();
+        setBannerOverride(
+          locale === "vi"
+            ? "Cầu dao Token-Rate đã khôi phục trạng thái CLOSED (26.7% tải)."
+            : "Token-Rate Circuit Breaker reset to CLOSED (26.7% utilization)."
+        );
+      } else {
+        const tripped = evaluateTokenCircuitBreaker({
+          tokensInWindow: 118000,
+          requestedTokens: 6000,
+          windowLimitTokens: 120000,
+          burstLimitTokens: 16000,
+          consecutiveViolations: 2,
+          cooldownRemainingSec: 0,
+        });
+        setBreakerResult(tripped);
+        audioRef.current?.triggerBlockPulse();
+        runtimeRef.current.recordExternalAudit(
+          "TOKEN_CIRCUIT_BREAKER",
+          "llm-gateway",
+          tripped.decision,
+          `state=${tripped.state} util=${tripped.utilizationPct}% reason=${tripped.reason}`
+        );
+        setBannerOverride(
+          locale === "vi"
+            ? "CẦU DAO TOKEN NGẮT MẠCH (OPEN): Chặn tràn ngân sách 120k token/phút tại Cổng L5."
+            : "TOKEN CIRCUIT BREAKER TRIPPED (OPEN): Blocked 120k/min token exhaustion at Gate L5."
+        );
+        setMcpPins(runtimeRef.current.getMcpPins());
+        setTickets(runtimeRef.current.getTickets());
+        setAuditRows(runtimeRef.current.getAuditRows());
+      }
+    });
   };
 
   const handleTicketDecision = (ticketId: string, approve: boolean, tamper: boolean) => {
@@ -325,17 +454,19 @@ export default function App() {
   };
 
   const handleSelectCameraPreset = (preset: PerimeterCameraPreset) => {
+    setTourActive(false);
     setCameraPreset(preset);
     if (preset === "VAULT") {
-      setTab("MCP_PIN");
+      startTransition(() => setTab("MCP_PIN"));
     } else if (preset === "GATE") {
-      setTab("REDTEAM");
+      startTransition(() => setTab("REDTEAM"));
     }
   };
 
   const handleSelectGate = (gateIdx: number | null) => {
     setSelectedGateIndex(gateIdx);
     if (gateIdx !== null) {
+      audioRef.current?.triggerPolicyScanTick(false);
       setBannerOverride(
         locale === "vi"
           ? `Đang soi ${t.perimeter.layers[gateIdx]} trên Hầm Quang 3D.`
@@ -346,7 +477,7 @@ export default function App() {
 
   const handleOpenPolicyLab = () => {
     setMountDeep(true);
-    setTab("POLICY");
+    startTransition(() => setTab("POLICY"));
     const el = document.getElementById("deep-workbench");
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -356,31 +487,37 @@ export default function App() {
   const handleReset = () => {
     runtimeRef.current.reset();
     const res = runtimeRef.current.inspect(initialSafePreset.payload, initialSafePreset.source);
-    setReport(res);
+    setTourActive(false);
+    setTourStopIndex(0);
     setSelectedPresetId(initialSafePreset.id);
     setPayloadText(initialSafePreset.payload);
     setSourceTag(initialSafePreset.source);
     setRequestedTool(initialSafePreset.requestedTool ?? "");
     lastSyncedPhaseRef.current = "safe-traffic";
-    setActivityState(createActivityDirectorState("safe-traffic", { autoCycle: true, phaseDurationSec: 8.0 }));
-    setInspectionStats({ total: 1, blocked: 0 });
     setSelectedGateIndex(null);
     setLightingMode("norad");
     setCutawayActive(false);
     setCameraPreset("HERO");
     setCameraResetTick((c) => c + 1);
-    setBreakerResult(
-      evaluateTokenCircuitBreaker({
-        tokensInWindow: 28000,
-        requestedTokens: 4000,
-        windowLimitTokens: 120000,
-        burstLimitTokens: 16000,
-        consecutiveViolations: 0,
-        cooldownRemainingSec: 0,
-      })
-    );
-    setBannerOverride(t.bannerReset);
-    refreshAll();
+    startTransition(() => {
+      setReport(res);
+      setActivityState(createActivityDirectorState("safe-traffic", { autoCycle: true, phaseDurationSec: 8.0 }));
+      setInspectionStats({ total: 1, blocked: 0 });
+      setBreakerResult(
+        evaluateTokenCircuitBreaker({
+          tokensInWindow: 28000,
+          requestedTokens: 4000,
+          windowLimitTokens: 120000,
+          burstLimitTokens: 16000,
+          consecutiveViolations: 0,
+          cooldownRemainingSec: 0,
+        })
+      );
+      setBannerOverride(t.bannerReset);
+      setMcpPins(runtimeRef.current.getMcpPins());
+      setTickets(runtimeRef.current.getTickets());
+      setAuditRows(runtimeRef.current.getAuditRows());
+    });
   };
 
   const toggleLocale = () => {
@@ -411,12 +548,13 @@ export default function App() {
         const nextTab = TAB_ORDER[Number(e.key) - 1];
         if (nextTab) {
           setMountDeep(true);
-          setTab(nextTab);
+          startTransition(() => setTab(nextTab));
         }
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
         setStagePaused((p) => !p);
       } else if (e.key === "r" || e.key === "R") {
+        setTourActive(false);
         setCameraPreset("HERO");
         setCutawayActive(false);
         setCameraResetTick((c) => c + 1);
@@ -427,6 +565,7 @@ export default function App() {
         setShowShortcuts((s) => !s);
       } else if (e.key === "Escape") {
         setShowShortcuts(false);
+        setTourActive(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -555,6 +694,15 @@ export default function App() {
                 activityAutoCycle={activityState.autoCycle}
                 onSelectActivityPhase={handleSelectActivityPhase}
                 onToggleActivityAutoCycle={handleToggleActivityAutoCycle}
+                tourActive={tourActive}
+                tourStopIndex={tourStopIndex}
+                tourJumpTick={tourJumpTick}
+                onToggleTour={handleToggleTour}
+                onTourStopChange={handleTourStopChange}
+                onCancelTour={handleCancelTour}
+                onStepTour={handleStepTour}
+                soundEnabled={soundEnabled}
+                onToggleSound={handleToggleSound}
               />
             </Suspense>
           </div>
@@ -703,13 +851,13 @@ export default function App() {
                   <span className="text-slate-400">{report.latencyMs}ms</span>
                 )}
               </div>
-              {report.findings.length === 0 ? (
+              {deferredReport.findings.length === 0 ? (
                 <div className="flex items-center gap-2 border border-emerald-500/30 bg-emerald-500/10 p-2 text-[10px] text-emerald-200">
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> {t.redteam.zeroThreats}
                 </div>
               ) : (
                 <div className="scroll-contain max-h-[120px] space-y-1.5 overflow-auto pr-0.5">
-                  {report.findings.map((f, idx) => (
+                  {deferredReport.findings.map((f, idx) => (
                     <div
                       key={`${f.ruleId}-${idx}`}
                       className="border border-rose-500/35 bg-rose-500/10 p-2 text-[10px]"
@@ -740,7 +888,7 @@ export default function App() {
               locale={locale}
               t={t}
               activeTab={tab}
-              onSelectTab={setTab}
+              onSelectTab={(nextTab) => startTransition(() => setTab(nextTab))}
               payloadText={payloadText}
               sourceTag={sourceTag}
               requestedTool={requestedTool}
@@ -748,11 +896,11 @@ export default function App() {
               onSourceTagChange={setSourceTag}
               onRequestedToolChange={setRequestedTool}
               onInspectCustom={handleInspectCustom}
-              report={report}
+              report={deferredReport}
               inspectionStats={inspectionStats}
               mcpPins={mcpPins}
               tickets={tickets}
-              auditRows={auditRows}
+              auditRows={deferredAuditRows}
               auditIntact={auditCheck.intact}
               auditBrokenSeq={auditCheck.brokenSeq}
               rugPullActive={rugPullActive}

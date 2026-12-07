@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { startTransition, useDeferredValue, useMemo, useState } from "react";
 import { CheckCircle2, Download, Play, Printer, ShieldAlert, Zap } from "lucide-react";
 import McpPinningTab from "./McpPinningTab";
 import ApprovalsAuditTab from "./ApprovalsAuditTab";
@@ -131,11 +131,18 @@ const WorkbenchDeep: React.FC<WorkbenchDeepProps> = ({
   const [cbRequestTokens, setCbRequestTokens] = useState(breakerResult.requestedTokens);
   const [cbViolations, setCbViolations] = useState(breakerResult.consecutiveViolations);
 
+  const deferredPayloadText = useDeferredValue(payloadText);
+  const deferredPolicyBundle = useDeferredValue(policyBundle);
+  const deferredAuditRows = useDeferredValue(auditRows);
+
   const mcpVerifiedCount = useMemo(() => mcpPins.filter((p) => p.verified).length, [mcpPins]);
-  const policyDigestSha256 = useMemo(() => computePolicyDigest(policyBundle), [policyBundle]);
+  const policyDigestSha256 = useMemo(
+    () => computePolicyDigest(deferredPolicyBundle),
+    [deferredPolicyBundle]
+  );
   const merkleRoot = useMemo(
-    () => computeAuditMerkleRoot(auditRows.map((r) => r.entryHash)),
-    [auditRows]
+    () => computeAuditMerkleRoot(deferredAuditRows.map((r) => r.entryHash)),
+    [deferredAuditRows]
   );
 
   const liveScorecard = useMemo(
@@ -150,87 +157,98 @@ const WorkbenchDeep: React.FC<WorkbenchDeepProps> = ({
     [auditIntact, rugPullActive, canaryExfilCount]
   );
 
-  const payloadEntropy = useMemo(() => computeShannonEntropy(payloadText.trim()), [payloadText]);
+  const payloadEntropy = useMemo(
+    () => computeShannonEntropy(deferredPayloadText.trim()),
+    [deferredPayloadText]
+  );
 
   const handleRunCanaryScan = (modelOutput: string, label: string) => {
-    const tok = deriveCanaryToken(
-      canaryConfig.tenantId,
-      canaryConfig.sessionId,
-      canaryConfig.classification
-    );
-    const res = checkCanaryOutput(modelOutput, {
-      canaryToken: tok,
-      tenantId: canaryConfig.tenantId,
-      sessionId: canaryConfig.sessionId,
-      classification: canaryConfig.classification,
-      auditChainIntact: auditIntact,
-      mcpPinsIntact: !rugPullActive,
-      policySandboxEnabled: true,
-      priorExfilIncidents: canaryExfilCount,
+    startTransition(() => {
+      const tok = deriveCanaryToken(
+        canaryConfig.tenantId,
+        canaryConfig.sessionId,
+        canaryConfig.classification
+      );
+      const res = checkCanaryOutput(modelOutput, {
+        canaryToken: tok,
+        tenantId: canaryConfig.tenantId,
+        sessionId: canaryConfig.sessionId,
+        classification: canaryConfig.classification,
+        auditChainIntact: auditIntact,
+        mcpPinsIntact: !rugPullActive,
+        policySandboxEnabled: true,
+        priorExfilIncidents: canaryExfilCount,
+      });
+      setCanaryResult(res);
+      if (res.canaryTripped) {
+        setCanaryExfilCount((c) => c + 1);
+      }
+      onExternalAudit(
+        "CANARY_DLP_CHECK",
+        canaryConfig.tenantId,
+        res.decision,
+        `label=${label} canary_tripped=${res.canaryTripped} channels=${res.channelsTriggered.join(",") || "none"}`,
+        locale === "vi"
+          ? `Quét Canary [${label}] -> ${res.decision} (kênh: ${res.channelsTriggered.join(", ") || "SẠCH"}).`
+          : `Canary Scan [${label}] -> ${res.decision} (channels: ${res.channelsTriggered.join(", ") || "CLEAN"}).`
+      );
     });
-    setCanaryResult(res);
-    if (res.canaryTripped) {
-      setCanaryExfilCount((c) => c + 1);
-    }
-    onExternalAudit(
-      "CANARY_DLP_CHECK",
-      canaryConfig.tenantId,
-      res.decision,
-      `label=${label} canary_tripped=${res.canaryTripped} channels=${res.channelsTriggered.join(",") || "none"}`,
-      locale === "vi"
-        ? `Quét Canary [${label}] -> ${res.decision} (kênh: ${res.channelsTriggered.join(", ") || "SẠCH"}).`
-        : `Canary Scan [${label}] -> ${res.decision} (channels: ${res.channelsTriggered.join(", ") || "CLEAN"}).`
-    );
   };
 
   const handleUpdateRolePolicy = (roleName: string, updated: RolePolicy) => {
-    setPolicyBundle((prev) => ({
-      ...prev,
-      roles: {
-        ...prev.roles,
-        [roleName]: updated,
-      },
-    }));
+    startTransition(() => {
+      setPolicyBundle((prev) => ({
+        ...prev,
+        roles: {
+          ...prev.roles,
+          [roleName]: updated,
+        },
+      }));
+    });
   };
 
   const handleEvaluatePolicyCall = (req: PolicyEvalRequest, label: string) => {
-    const res = evaluateToolCall(policyBundle, req);
-    setPolicyResult(res);
-    setPolicyStats((prev) => ({
-      total: prev.total + 1,
-      denied: prev.denied + (res.decision === "DENY" ? 1 : 0),
-    }));
-    onExternalAudit(
-      "POLICY_SANDBOX_EVAL",
-      req.agentId,
-      res.decision,
-      `role=${req.role} tool=${req.toolName} failed=${res.failedGates.join(",") || "none"}`,
-      locale === "vi"
-        ? `Thẩm định Policy [${label}] -> ${res.decision} (cổng chặn: ${res.failedGates.join(", ") || "KHÔNG"}).`
-        : `Policy Sandbox [${label}] -> ${res.decision} (failed gates: ${res.failedGates.join(", ") || "NONE"}).`
-    );
+    startTransition(() => {
+      const res = evaluateToolCall(policyBundle, req);
+      setPolicyResult(res);
+      setPolicyStats((prev) => ({
+        total: prev.total + 1,
+        denied: prev.denied + (res.decision === "DENY" ? 1 : 0),
+      }));
+      onExternalAudit(
+        "POLICY_SANDBOX_EVAL",
+        req.agentId,
+        res.decision,
+        `role=${req.role} tool=${req.toolName} failed=${res.failedGates.join(",") || "none"}`,
+        locale === "vi"
+          ? `Thẩm định Policy [${label}] -> ${res.decision} (cổng chặn: ${res.failedGates.join(", ") || "KHÔNG"}).`
+          : `Policy Sandbox [${label}] -> ${res.decision} (failed gates: ${res.failedGates.join(", ") || "NONE"}).`
+      );
+    });
   };
 
   const handleEvalBreaker = () => {
-    const res = evaluateTokenCircuitBreaker({
-      tokensInWindow: cbWindowTokens,
-      requestedTokens: cbRequestTokens,
-      windowLimitTokens: 120000,
-      burstLimitTokens: 16000,
-      consecutiveViolations: cbViolations,
-      cooldownRemainingSec: 0,
+    startTransition(() => {
+      const res = evaluateTokenCircuitBreaker({
+        tokensInWindow: cbWindowTokens,
+        requestedTokens: cbRequestTokens,
+        windowLimitTokens: 120000,
+        burstLimitTokens: 16000,
+        consecutiveViolations: cbViolations,
+        cooldownRemainingSec: 0,
+      });
+      setCbViolations(res.consecutiveViolations);
+      onUpdateBreaker(res);
+      onExternalAudit(
+        "TOKEN_CIRCUIT_BREAKER",
+        "llm-gateway",
+        res.decision,
+        `state=${res.state} util=${res.utilizationPct}% reason=${res.reason}`,
+        locale === "vi"
+          ? `Cầu dao Token -> ${res.state} / ${res.decision} (${res.utilizationPct}% tải).`
+          : `Token Circuit Breaker -> ${res.state} / ${res.decision} (${res.utilizationPct}% load).`
+      );
     });
-    setCbViolations(res.consecutiveViolations);
-    onUpdateBreaker(res);
-    onExternalAudit(
-      "TOKEN_CIRCUIT_BREAKER",
-      "llm-gateway",
-      res.decision,
-      `state=${res.state} util=${res.utilizationPct}% reason=${res.reason}`,
-      locale === "vi"
-        ? `Cầu dao Token -> ${res.state} / ${res.decision} (${res.utilizationPct}% tải).`
-        : `Token Circuit Breaker -> ${res.state} / ${res.decision} (${res.utilizationPct}% load).`
-    );
   };
 
   const handleExportSarif = () => {

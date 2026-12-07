@@ -30,12 +30,26 @@ export interface RenderTierProfile {
   readonly vendorString: string;
   readonly maxDpr: number;
   readonly shadowMapSize: number;
+  readonly shadowMapType: THREE.ShadowMapType;
   readonly minFrameIntervalMs: number;
   readonly shadowAutoUpdate: boolean;
+  readonly isIntegratedGpu: boolean;
+  readonly allowPostProcessing: boolean;
 }
 
 const SOFTWARE_GPU_PATTERN =
   /swiftshader|llvmpipe|softpipe|mesa\s+offscreen|microsoft\s+basic\s+render|virtualbox|vmware|swrast/i;
+
+const INTEGRATED_GPU_PATTERN =
+  /intel|uhd|iris|radeon\s+graphics|radeon\(tm\)\s+vega|vega\s+\d|mali|adreno|powervr/i;
+
+export function shouldEnablePostProcessing(profile: RenderTierProfile): boolean {
+  return (
+    profile.tier === 'high-gpu' &&
+    !profile.isIntegratedGpu &&
+    profile.allowPostProcessing
+  );
+}
 
 export function detectRenderTier(
   gl: WebGLRenderingContext | WebGL2RenderingContext | null,
@@ -74,19 +88,30 @@ export function detectRenderTier(
       vendorString,
       maxDpr: 1.0,
       shadowMapSize: 512,
+      shadowMapType: THREE.BasicShadowMap,
       minFrameIntervalMs: 140,
       shadowAutoUpdate: false,
+      isIntegratedGpu: false,
+      allowPostProcessing: false,
     };
   }
+
+  const isIntegratedGpu =
+    INTEGRATED_GPU_PATTERN.test(rendererString) ||
+    INTEGRATED_GPU_PATTERN.test(vendorString);
 
   return {
     tier: 'high-gpu',
     rendererString,
     vendorString,
-    maxDpr: 2,
-    shadowMapSize: 2048,
+    maxDpr: isIntegratedGpu ? 1.25 : 2,
+    // Wave 19G: Clamp shadows <= 1024 on discrete GPU and 512 on integrated GPU
+    shadowMapSize: isIntegratedGpu ? 512 : 1024,
+    shadowMapType: isIntegratedGpu ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap,
     minFrameIntervalMs: 0,
     shadowAutoUpdate: true,
+    isIntegratedGpu,
+    allowPostProcessing: !isIntegratedGpu,
   };
 }
 
@@ -236,6 +261,7 @@ export type StageFrameCallback = (
   dt: number,
   elapsedSec: number,
   scratch: StageScratchPool,
+  wallDtSec: number,
 ) => void;
 
 /**
@@ -307,10 +333,9 @@ export class StudioStageRuntime {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.shadowMap.needsUpdate = true;
+    // Wave 19G: Use lightweight BasicShadowMap on balanced-swiftshader / integrated GPU
     this.renderer.shadowMap.type =
-      this.activeTier === 'high-gpu' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+      this.activeTier === 'high-gpu' ? this.tierProfile.shadowMapType : THREE.BasicShadowMap;
     // Rule 10: Disable per-frame shadow re-baking on balanced-swiftshader
     this.renderer.shadowMap.autoUpdate = this.activeTier === 'high-gpu';
     this.renderer.shadowMap.needsUpdate = true;
@@ -389,7 +414,9 @@ export class StudioStageRuntime {
     const paused = Boolean((ev as CustomEvent<{ paused?: boolean }>).detail?.paused);
     if (paused === this.isModalPaused) return;
     this.isModalPaused = paused;
-    if (!paused && !this.isDisposed) {
+    if (paused) {
+      this.clearScheduledFrames();
+    } else if (!this.isDisposed) {
       this.handleVisibilityChange();
     }
   };
@@ -550,9 +577,10 @@ export class StudioStageRuntime {
       this.hwSlowStreak -= 1;
     }
     const dt = clampDeltaTime(rawDtMs * 0.001, 0.05);
+    const wallDtSec = clampDeltaTime(rawDtMs * 0.001, 0.25);
     this.elapsedSec += dt;
 
-    this.frameCallback?.(dt, this.elapsedSec, this.scratch);
+    this.frameCallback?.(dt, this.elapsedSec, this.scratch, wallDtSec);
 
     const tRender0 = performance.now();
     this.renderer.render(this.scene, this.camera);

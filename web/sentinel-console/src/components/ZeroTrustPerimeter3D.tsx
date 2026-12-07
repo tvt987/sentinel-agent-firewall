@@ -1,12 +1,22 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
-import { RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Compass, RefreshCw, Volume2, VolumeX, X } from "lucide-react";
 import type { FirewallDecision } from "../engines/sentinelEngine";
 import {
   SENTINEL_ACTIVITY_PHASES,
   getActivityPhaseSpec,
   type SentinelActivityPhaseId,
 } from "../engines/sentinelActivityDirector";
+import {
+  advanceGuidedTour,
+  createGuidedTourState,
+  getGuidedTourStop,
+  jumpGuidedTourStop,
+  sampleGuidedTourPoseInto,
+  startGuidedTour,
+  stopGuidedTour,
+  type GuidedTourState,
+} from "../engines/sentinelGuidedTour";
 import type { Locale, TranslationCatalog } from "../i18n/translations";
 import { DiagnosticFloodPMREM, ObsidianLabPMREM } from "../graphics/proceduralPmrem";
 import {
@@ -55,6 +65,15 @@ export interface ZeroTrustPerimeter3DProps {
   activityAutoCycle?: boolean;
   onSelectActivityPhase?: (phase: SentinelActivityPhaseId) => void;
   onToggleActivityAutoCycle?: () => void;
+  tourActive?: boolean;
+  tourStopIndex?: 0 | 1 | 2 | 3;
+  tourJumpTick?: number;
+  onToggleTour?: () => void;
+  onTourStopChange?: (stopIndex: 0 | 1 | 2 | 3) => void;
+  onCancelTour?: () => void;
+  onStepTour?: (delta: 1 | -1) => void;
+  soundEnabled?: boolean;
+  onToggleSound?: () => void;
 }
 
 const GATE_XS = [-5.4, -3.1, -0.8, 1.5, 3.8] as const;
@@ -208,6 +227,15 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
   activityAutoCycle = true,
   onSelectActivityPhase,
   onToggleActivityAutoCycle,
+  tourActive = false,
+  tourStopIndex = 0,
+  tourJumpTick = 0,
+  onToggleTour,
+  onTourStopChange,
+  onCancelTour,
+  onStepTour,
+  soundEnabled = false,
+  onToggleSound,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const fpsTextRef = useRef<HTMLSpanElement | null>(null);
@@ -226,6 +254,21 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     movedPx: 0,
   });
 
+  const callbacksRef = useRef({
+    onSelectGate,
+    onSelectCameraPreset,
+    onToggleCutaway,
+    onTourStopChange,
+    onCancelTour,
+  });
+  callbacksRef.current = {
+    onSelectGate,
+    onSelectCameraPreset,
+    onToggleCutaway,
+    onTourStopChange,
+    onCancelTour,
+  };
+
   const stateRef = useRef({
     decision,
     interceptLayerIndex,
@@ -242,6 +285,9 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     labels,
     activityPhase,
     locale,
+    tourActive,
+    tourStopIndex,
+    tourJumpTick,
   });
   stateRef.current = {
     decision,
@@ -259,6 +305,9 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     labels,
     activityPhase,
     locale,
+    tourActive,
+    tourStopIndex,
+    tourJumpTick,
   };
 
   const buildPickMetadata = (pickId: string): Omit<HoverPinState, "x" | "y"> => {
@@ -846,29 +895,25 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
       opacity: 0.94,
       flowSpeed: 2.35,
     });
-    let deflectBeamMesh: THREE.Mesh | null = null;
-    let lastDeflectGateIdx = -1;
-
-    const rebuildDeflectionArc = (gateIdx: number) => {
-      if (deflectBeamMesh && lastDeflectGateIdx === gateIdx) return;
-      if (deflectBeamMesh) {
-        scene.remove(deflectBeamMesh);
-        deflectBeamMesh.geometry.dispose();
-        deflectBeamMesh = null;
-      }
-      lastDeflectGateIdx = gateIdx;
-      const gx = GATE_XS[Math.min(4, Math.max(0, gateIdx))] - 0.14;
+    // Wave 19G: Pre-build all 5 gate deflection arc geometries at init (ZERO per-frame geometry allocations!)
+    const deflectArcGeos: THREE.TubeGeometry[] = GATE_XS.map((gateX) => {
+      const gx = gateX - 0.14;
       const start = new THREE.Vector3(gx, 0.12, 0.0);
       const mid = new THREE.Vector3((gx + QUARANTINE_POS[0]) * 0.5, 1.48, -1.5);
       const end = new THREE.Vector3(QUARANTINE_POS[0], QUARANTINE_POS[1] + 0.22, QUARANTINE_POS[2]);
       const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
-      deflectBeamMesh = new THREE.Mesh(
-        new THREE.TubeGeometry(curve, 44, 0.078, 12, false),
-        deflectBeamMat,
-      );
-      scene.add(deflectBeamMesh);
+      return registry.track(new THREE.TubeGeometry(curve, 44, 0.078, 12, false));
+    });
+    let lastDeflectGateIdx = 1;
+    const deflectBeamMesh = new THREE.Mesh(deflectArcGeos[lastDeflectGateIdx], deflectBeamMat);
+    scene.add(deflectBeamMesh);
+
+    const selectDeflectionArc = (gateIdx: number) => {
+      const clamped = Math.min(4, Math.max(0, gateIdx));
+      if (lastDeflectGateIdx === clamped) return;
+      lastDeflectGateIdx = clamped;
+      deflectBeamMesh.geometry = deflectArcGeos[clamped];
     };
-    rebuildDeflectionArc(1);
 
     // InstancedMesh #4: 48 Faceted Token Packets flowing through the 5 optical gates
     const packetCount = 48;
@@ -924,6 +969,21 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
       return hits.length > 0 ? hits[0] : null;
     };
 
+    let tourState: GuidedTourState = createGuidedTourState({
+      position: [-1.25, 2.85, 13.85],
+      target: [-0.05, -0.02, -0.15],
+    });
+    let lastTourActive = false;
+    let lastTourJumpTick = stateRef.current.tourJumpTick;
+
+    const cancelActiveTour = () => {
+      if (tourState.active) {
+        tourState = stopGuidedTour(tourState);
+        lastTourActive = false;
+        callbacksRef.current.onCancelTour?.();
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       orbitRef.current.dragging = true;
@@ -940,6 +1000,9 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         orb.lastX = e.clientX;
         orb.lastY = e.clientY;
         orb.movedPx += Math.hypot(dx, dy);
+        if (orb.movedPx >= 5) {
+          cancelActiveTour();
+        }
         orb.targetYaw = Math.max(-0.65, Math.min(0.65, orb.targetYaw - dx * 0.0045));
         orb.targetPitch = Math.max(-0.22, Math.min(0.45, orb.targetPitch + dy * 0.0035));
         return;
@@ -973,11 +1036,12 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
       if (!pickId) return;
       if (pickId.startsWith("gate-")) {
         const idx = Number(pickId.slice(5));
-        onSelectGate?.(idx);
+        callbacksRef.current.onSelectGate?.(idx);
       } else if (pickId === "llm-core") {
-        onSelectCameraPreset?.("VAULT");
+        cancelActiveTour();
+        callbacksRef.current.onSelectCameraPreset?.("VAULT");
       } else if (pickId === "quarantine-bay") {
-        onToggleCutaway?.();
+        callbacksRef.current.onToggleCutaway?.();
       }
     };
 
@@ -993,6 +1057,7 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) {
         e.preventDefault();
+        cancelActiveTour();
         zoomOffsetRef.current = Math.max(
           -3.6,
           Math.min(4.8, zoomOffsetRef.current + Math.sign(e.deltaY) * 0.65),
@@ -1025,8 +1090,10 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
     const camTargetPos = new THREE.Vector3(-1.25, 2.85, 13.85);
     const camTargetLook = new THREE.Vector3(-0.05, -0.02, -0.15);
     const currentLook = new THREE.Vector3(-0.05, -0.02, -0.15);
+    const basePosVec = new THREE.Vector3();
+    const baseLookVec = new THREE.Vector3();
 
-    runtime.start((dt, _elapsed, scratch) => {
+    runtime.start((dt, _elapsed, scratch, wallDtSec) => {
       const s = stateRef.current;
 
       if (s.cameraResetTick !== lastResetTick) {
@@ -1034,6 +1101,8 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         orbitRef.current.targetYaw = 0;
         orbitRef.current.targetPitch = 0;
         zoomOffsetRef.current = 0;
+        tourState = stopGuidedTour(tourState);
+        lastTourActive = false;
       }
 
       if (!s.paused && !reducedMotion) {
@@ -1157,11 +1226,9 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         (primaryBeamMat.uniforms.uAccentColor.value as THREE.Color).setHex(0x6ee7b7);
       }
 
-      rebuildDeflectionArc(catchIdx);
-      if (deflectBeamMesh) {
-        deflectBeamMesh.visible = blocked;
-        deflectBeamMat.uniforms.uTime.value = t;
-      }
+      selectDeflectionArc(catchIdx);
+      deflectBeamMesh.visible = blocked;
+      deflectBeamMat.uniforms.uTime.value = t;
 
       ledMat.emissive.setHex(blocked ? 0xf43f5e : quarantined ? 0xf59e0b : 0x10b981);
 
@@ -1244,52 +1311,95 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         rugPullActive: s.rugPullActive,
       });
 
-      const orb = orbitRef.current;
-      orb.yaw = dampValue(orb.yaw, orb.targetYaw, 8.0, dt);
-      orb.pitch = dampValue(orb.pitch, orb.targetPitch, 8.0, dt);
-
-      const focusGateIdx = s.selectedGateIndex ?? catchIdx;
-      const focusGateX = GATE_XS[Math.min(4, Math.max(0, focusGateIdx))];
-
-      let basePos: [number, number, number];
-      let baseLook: [number, number, number];
-      if (s.cutawayActive && s.cameraPreset === "HERO") {
-        basePos = [-2.1, 4.35, 6.85];
-        baseLook = [-1.45, -0.15, -1.55];
-      } else if (s.cameraPreset === "GATE") {
-        basePos = [focusGateX - 2.35, 1.45, 4.95];
-        baseLook = [focusGateX + 0.35, 0.08, -0.2];
-      } else if (s.cameraPreset === "VAULT") {
-        basePos = [3.15, 1.75, 4.85];
-        baseLook = [VAULT_X, 0.15, 0.0];
-      } else if (s.cameraPreset === "TOP") {
-        basePos = [0.2, 11.2, 4.5];
-        baseLook = [0.2, -0.45, -0.65];
-      } else {
-        basePos = [-1.25, 2.85, 13.85];
-        baseLook = [-0.05, -0.02, -0.15];
+      // Sync 4-Stop Guided Cinematic Camera Tour state (zero rAF setState except on stop boundary!)
+      if (s.tourActive !== lastTourActive) {
+        lastTourActive = s.tourActive;
+        if (s.tourActive) {
+          orbitRef.current.targetYaw = 0;
+          orbitRef.current.targetPitch = 0;
+          zoomOffsetRef.current = 0;
+          tourState = startGuidedTour(
+            {
+              position: [camera.position.x, camera.position.y, camera.position.z],
+              target: [currentLook.x, currentLook.y, currentLook.z],
+            },
+            s.tourStopIndex,
+          );
+          lastTourJumpTick = s.tourJumpTick;
+        } else {
+          tourState = stopGuidedTour(tourState);
+        }
+      } else if (s.tourActive && s.tourJumpTick !== lastTourJumpTick) {
+        lastTourJumpTick = s.tourJumpTick;
+        tourState = jumpGuidedTourStop(
+          tourState,
+          {
+            position: [camera.position.x, camera.position.y, camera.position.z],
+            target: [currentLook.x, currentLook.y, currentLook.z],
+          },
+          s.tourStopIndex,
+        );
       }
 
-      const relX = basePos[0] - baseLook[0];
-      const relY = basePos[1] - baseLook[1];
-      const relZ = basePos[2] - baseLook[2];
-      const baseDist = Math.max(2.6, Math.hypot(relX, relY, relZ));
-      const targetDist = Math.max(3.2, baseDist + zoomOffsetRef.current);
-      const scaleDist = targetDist / baseDist;
+      if (tourState.active) {
+        if (!s.paused) {
+          const stepDt = reducedMotion ? Math.min(0.25, wallDtSec * 1.6) : wallDtSec;
+          const adv = advanceGuidedTour(tourState, stepDt);
+          tourState = adv.state;
+          if (adv.stopChanged) {
+            callbacksRef.current.onTourStopChange?.(tourState.stopIndex);
+          }
+        }
+        sampleGuidedTourPoseInto(tourState, camTargetPos, camTargetLook);
+        camera.position.copy(camTargetPos);
+        currentLook.copy(camTargetLook);
+        camera.lookAt(currentLook);
+      } else {
+        const orb = orbitRef.current;
+        orb.yaw = dampValue(orb.yaw, orb.targetYaw, 8.0, dt);
+        orb.pitch = dampValue(orb.pitch, orb.targetPitch, 8.0, dt);
 
-      const cosY = Math.cos(orb.yaw);
-      const sinY = Math.sin(orb.yaw);
-      const rx = (relX * cosY - relZ * sinY) * scaleDist;
-      const rz = (relX * sinY + relZ * cosY) * scaleDist;
-      const ry = Math.max(0.55, relY * scaleDist + orb.pitch * 4.2);
+        const focusGateIdx = s.selectedGateIndex ?? catchIdx;
+        const focusGateX = GATE_XS[Math.min(4, Math.max(0, focusGateIdx))];
 
-      camTargetLook.set(baseLook[0], baseLook[1], baseLook[2]);
-      camTargetPos.set(baseLook[0] + rx, baseLook[1] + ry, baseLook[2] + rz);
+        if (s.cutawayActive && s.cameraPreset === "HERO") {
+          basePosVec.set(-2.1, 4.35, 6.85);
+          baseLookVec.set(-1.45, -0.15, -1.55);
+        } else if (s.cameraPreset === "GATE") {
+          basePosVec.set(focusGateX - 2.35, 1.45, 4.95);
+          baseLookVec.set(focusGateX + 0.35, 0.08, -0.2);
+        } else if (s.cameraPreset === "VAULT") {
+          basePosVec.set(3.15, 1.75, 4.85);
+          baseLookVec.set(VAULT_X, 0.15, 0.0);
+        } else if (s.cameraPreset === "TOP") {
+          basePosVec.set(0.2, 11.2, 4.5);
+          baseLookVec.set(0.2, -0.45, -0.65);
+        } else {
+          basePosVec.set(-1.25, 2.85, 13.85);
+          baseLookVec.set(-0.05, -0.02, -0.15);
+        }
 
-      const camAlpha = 1 - Math.exp(-15.0 * dt);
-      camera.position.lerp(camTargetPos, camAlpha);
-      currentLook.lerp(camTargetLook, camAlpha);
-      camera.lookAt(currentLook);
+        const relX = basePosVec.x - baseLookVec.x;
+        const relY = basePosVec.y - baseLookVec.y;
+        const relZ = basePosVec.z - baseLookVec.z;
+        const baseDist = Math.max(2.6, Math.hypot(relX, relY, relZ));
+        const targetDist = Math.max(3.2, baseDist + zoomOffsetRef.current);
+        const scaleDist = targetDist / baseDist;
+
+        const cosY = Math.cos(orb.yaw);
+        const sinY = Math.sin(orb.yaw);
+        const rx = (relX * cosY - relZ * sinY) * scaleDist;
+        const rz = (relX * sinY + relZ * cosY) * scaleDist;
+        const ry = Math.max(0.55, relY * scaleDist + orb.pitch * 4.2);
+
+        camTargetLook.copy(baseLookVec);
+        camTargetPos.set(baseLookVec.x + rx, baseLookVec.y + ry, baseLookVec.z + rz);
+
+        const camAlpha = 1 - Math.exp(-15.0 * dt);
+        camera.position.lerp(camTargetPos, camAlpha);
+        currentLook.lerp(camTargetLook, camAlpha);
+        camera.lookAt(currentLook);
+      }
     });
 
     return () => {
@@ -1299,11 +1409,7 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
       canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("wheel", onWheel);
       reducedMotionQuery?.removeEventListener?.("change", onMotionChange);
-      if (deflectBeamMesh) {
-        scene.remove(deflectBeamMesh);
-        deflectBeamMesh.geometry.dispose();
-        deflectBeamMesh = null;
-      }
+      scene.remove(deflectBeamMesh);
       runtime.dispose();
     };
   }, []);
@@ -1324,22 +1430,27 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
   ];
 
   const handleZoomStep = (delta: number) => {
+    if (tourActive) {
+      onCancelTour?.();
+    }
     zoomOffsetRef.current = Math.max(-3.6, Math.min(4.8, zoomOffsetRef.current + delta));
   };
+
+  const activeTourStop = getGuidedTourStop(tourStopIndex);
 
   return (
     <div className="relative h-[540px] w-full overflow-hidden border border-emerald-500/25 bg-[#06090E] sm:h-[620px] lg:h-[640px]">
       <div ref={hostRef} className="h-full w-full" />
 
       {/* Top HUD Overlay — Rule 11: Crisp semi-opaque architectural fills */}
-      <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+      <div className="pointer-events-none absolute left-2.5 right-2.5 top-2.5 flex flex-wrap items-center justify-between gap-1.5 font-mono text-[10px]">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="border border-emerald-500/35 bg-[#070B11]/90 px-2.5 py-1 font-semibold text-emerald-300">
+          <span className="border border-emerald-500/35 bg-[#070B11]/92 px-2 py-1 font-semibold text-emerald-300">
             {labels.header}
           </span>
           <span
             data-testid="stage-verdict-pill"
-            className={`border px-2.5 py-1 font-bold ${
+            className={`border px-2 py-1 font-bold ${
               decision === "BLOCK" || rugPullActive
                 ? "border-rose-500/60 bg-[#260A11]/92 text-rose-200"
                 : decision === "QUARANTINE_APPROVAL"
@@ -1351,7 +1462,7 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
           </span>
           <span
             data-testid="stage-mode-pill"
-            className="hidden border border-white/15 bg-[#070B11]/90 px-2 py-1 text-slate-300 sm:inline"
+            className="hidden border border-white/15 bg-[#070B11]/90 px-2 py-1 text-slate-300 xl:inline"
           >
             {lightingMode === "flood" ? labels.lightingFlood : labels.lightingNorad}
             {cutawayActive ? ` · ${labels.cutawayOn}` : ""}
@@ -1359,6 +1470,45 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         </div>
 
         <div className="pointer-events-auto flex flex-wrap items-center gap-1">
+          {onToggleTour && (
+            <button
+              type="button"
+              data-testid="guided-tour-toggle-btn"
+              onClick={onToggleTour}
+              aria-pressed={tourActive}
+              className={`inline-flex items-center gap-1 border px-2 py-1 text-[10px] font-bold studio-transition ${
+                tourActive
+                  ? "border-cyan-400 bg-[#082834]/95 text-cyan-100"
+                  : "border-cyan-400/50 bg-[#071820]/92 text-cyan-200 hover:border-cyan-300 hover:bg-[#0A2430]/95"
+              }`}
+            >
+              <Compass className="h-3 w-3 shrink-0" />
+              {tourActive
+                ? `${labels.tourActivePrefix} ${tourStopIndex + 1}/4`
+                : labels.tourBtn}
+            </button>
+          )}
+          {onToggleSound && (
+            <button
+              type="button"
+              data-testid="audio-foley-toggle-btn"
+              onClick={onToggleSound}
+              aria-pressed={soundEnabled}
+              aria-label={labels.soundAriaLabel}
+              className={`inline-flex items-center gap-1 border px-2 py-1 text-[10px] font-semibold studio-transition ${
+                soundEnabled
+                  ? "border-emerald-400 bg-[#092920]/95 text-emerald-200"
+                  : "border-white/20 bg-[#080D14]/92 text-slate-200 hover:border-emerald-400/60"
+              }`}
+            >
+              {soundEnabled ? (
+                <Volume2 className="h-3 w-3 shrink-0 text-emerald-300" />
+              ) : (
+                <VolumeX className="h-3 w-3 shrink-0 text-slate-400" />
+              )}
+              {soundEnabled ? labels.soundOnBtn : labels.soundOffBtn}
+            </button>
+          )}
           {onToggleLighting && (
             <button
               type="button"
@@ -1394,8 +1544,8 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
                 type="button"
                 data-testid={`cam-preset-${preset.toLowerCase()}`}
                 onClick={() => onSelectCameraPreset(preset)}
-                className={`border px-2 py-1 text-[10px] font-semibold studio-transition ${
-                  cameraPreset === preset
+                className={`hidden border px-2 py-1 text-[10px] font-semibold studio-transition sm:inline-block ${
+                  cameraPreset === preset && !tourActive
                     ? "border-emerald-400 bg-[#0B2820]/95 text-emerald-200"
                     : "border-white/15 bg-[#080D14]/92 text-slate-300 hover:border-emerald-400/50 hover:text-white"
                 }`}
@@ -1407,7 +1557,7 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
             type="button"
             onClick={() => handleZoomStep(-0.9)}
             aria-label="Zoom In 3D"
-            className="border border-white/15 bg-[#080D14]/92 px-2 py-1 text-[10px] font-bold text-slate-200 hover:border-emerald-400/60"
+            className="hidden border border-white/15 bg-[#080D14]/92 px-2 py-1 text-[10px] font-bold text-slate-200 hover:border-emerald-400/60 sm:inline-block"
           >
             +
           </button>
@@ -1415,7 +1565,7 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
             type="button"
             onClick={() => handleZoomStep(0.9)}
             aria-label="Zoom Out 3D"
-            className="border border-white/15 bg-[#080D14]/92 px-2 py-1 text-[10px] font-bold text-slate-200 hover:border-emerald-400/60"
+            className="hidden border border-white/15 bg-[#080D14]/92 px-2 py-1 text-[10px] font-bold text-slate-200 hover:border-emerald-400/60 sm:inline-block"
           >
             -
           </button>
@@ -1458,8 +1608,64 @@ export const ZeroTrustPerimeter3D: React.FC<ZeroTrustPerimeter3DProps> = ({
         </div>
       )}
 
-      {/* Bottom AI Firewall Living Defense Bar + 5-Gate Strip */}
+      {/* Bottom Guided Tour Banner (when active) + AI Firewall Living Defense Bar + 5-Gate Strip */}
       <div className="pointer-events-auto absolute bottom-2.5 left-3 right-3 flex flex-col gap-1.5 font-mono">
+        {tourActive && (
+          <div
+            data-testid="guided-tour-banner"
+            className="flex flex-wrap items-center justify-between gap-2 border border-cyan-400/55 bg-[#061820]/94 px-2.5 py-1.5 text-[10px]"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="inline-flex shrink-0 items-center gap-1 border border-cyan-400/50 bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">
+                <Compass className="h-2.5 w-2.5" /> {activeTourStop.stepCode}/04
+              </span>
+              <div className="min-w-0">
+                <div className="truncate font-bold text-white">
+                  {locale === "vi" ? activeTourStop.titleVi : activeTourStop.titleEn}
+                </div>
+                <div className="hidden truncate text-[9px] text-cyan-200/80 md:block">
+                  {locale === "vi" ? activeTourStop.subtitleVi : activeTourStop.subtitleEn}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1 text-[9px]">
+              {onStepTour && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="tour-prev-btn"
+                    onClick={() => onStepTour(-1)}
+                    aria-label={labels.tourPrevLabel}
+                    className="inline-flex items-center gap-0.5 border border-white/15 bg-[#08121A] px-1.5 py-0.5 font-semibold text-slate-200 hover:border-cyan-400/60 hover:text-cyan-100"
+                  >
+                    <ChevronLeft className="h-3 w-3" />
+                    <span className="hidden sm:inline">{labels.tourPrevLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="tour-next-btn"
+                    onClick={() => onStepTour(1)}
+                    aria-label={labels.tourNextLabel}
+                    className="inline-flex items-center gap-0.5 border border-white/15 bg-[#08121A] px-1.5 py-0.5 font-semibold text-slate-200 hover:border-cyan-400/60 hover:text-cyan-100"
+                  >
+                    <span className="hidden sm:inline">{labels.tourNextLabel}</span>
+                    <ChevronRight className="h-3 w-3" />
+                  </button>
+                </>
+              )}
+              {onCancelTour && (
+                <button
+                  type="button"
+                  data-testid="tour-exit-btn"
+                  onClick={onCancelTour}
+                  className="inline-flex items-center gap-0.5 border border-rose-400/45 bg-rose-500/15 px-1.5 py-0.5 font-bold text-rose-200 hover:bg-rose-500/25"
+                >
+                  <X className="h-2.5 w-2.5" /> {labels.tourStopBtn}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {/* Compact AI Firewall Living Defense Bar */}
         <div
           data-testid="living-defense-bar"

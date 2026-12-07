@@ -93,6 +93,14 @@ export interface TranslationCatalog {
     autoCycleOff: string;
     socAnalystTitle: string;
     interceptorTurretTitle: string;
+    tourBtn: string;
+    tourActivePrefix: string;
+    tourStopBtn: string;
+    tourPrevLabel: string;
+    tourNextLabel: string;
+    soundOffBtn: string;
+    soundOnBtn: string;
+    soundAriaLabel: string;
   };
   redteam: {
     envelopeTitle: string;
@@ -306,6 +314,14 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
       autoCycleOff: "Auto: OFF",
       socAnalystTitle: "AI SOC ANALYST & CONSOLE",
       interceptorTurretTitle: "POLICY INTERCEPTOR TURRET",
+      tourBtn: "Tour",
+      tourActivePrefix: "Tour",
+      tourStopBtn: "Exit",
+      tourPrevLabel: "Prev",
+      tourNextLabel: "Next",
+      soundOffBtn: "Sound: OFF",
+      soundOnBtn: "Sound: ON",
+      soundAriaLabel: "Toggle AI Firewall Perimeter Audio Foley",
     },
     redteam: {
       envelopeTitle: "L4 NONCE CONTEXT ENVELOPE",
@@ -520,6 +536,14 @@ export const TRANSLATIONS: Record<Locale, TranslationCatalog> = {
       autoCycleOff: "Tự động: TẮT",
       socAnalystTitle: "CHUYÊN GIA SOC & BÀN CHỈ HUY",
       interceptorTurretTitle: "THÁP PHÁO ĐÁNH CHẶN CHÍNH SÁCH",
+      tourBtn: "Tham Quan",
+      tourActivePrefix: "Tham Quan",
+      tourStopBtn: "Thoát",
+      tourPrevLabel: "Trước",
+      tourNextLabel: "Tiếp",
+      soundOffBtn: "Âm Thanh: TẮT",
+      soundOnBtn: "Âm Thanh: BẬT",
+      soundAriaLabel: "Bật tắt âm thanh tường lửa AI",
     },
     redteam: {
       envelopeTitle: "PHONG BÌ CÁCH LY NONCE L4",

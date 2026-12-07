@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { startTransition, useDeferredValue, useMemo, useState } from "react";
 import { CheckCircle2, Code2, Download, Play, ShieldAlert, Sliders } from "lucide-react";
 import {
   ALL_CATALOG_TOOLS,
@@ -58,8 +58,9 @@ const PolicySandboxTab: React.FC<PolicySandboxTabProps> = ({
   const [sqlQuery, setSqlQuery] = useState<string>(POLICY_SCENARIO_PRESETS[0].request.sqlQuery ?? "");
 
   const currentRolePolicy = policyBundle.roles[editingRole] ?? policyBundle.roles[roleKeys[0]];
-  const yamlPreview = useMemo(() => exportPolicyYaml(policyBundle), [policyBundle]);
-  const policyDigest = useMemo(() => computePolicyDigest(policyBundle), [policyBundle]);
+  const deferredPolicyBundle = useDeferredValue(policyBundle);
+  const yamlPreview = useMemo(() => exportPolicyYaml(deferredPolicyBundle), [deferredPolicyBundle]);
+  const policyDigest = useMemo(() => computePolicyDigest(deferredPolicyBundle), [deferredPolicyBundle]);
 
   const handleToggleTool = (tool: string) => {
     const isAllowed = currentRolePolicy.allowedTools.includes(tool);
@@ -69,10 +70,12 @@ const PolicySandboxTab: React.FC<PolicySandboxTabProps> = ({
     const nextDenied = isAllowed
       ? currentRolePolicy.deniedTools
       : currentRolePolicy.deniedTools.filter((x) => x !== tool);
-    onUpdateRolePolicy(currentRolePolicy.role, {
-      ...currentRolePolicy,
-      allowedTools: nextAllowed,
-      deniedTools: nextDenied,
+    startTransition(() => {
+      onUpdateRolePolicy(currentRolePolicy.role, {
+        ...currentRolePolicy,
+        allowedTools: nextAllowed,
+        deniedTools: nextDenied,
+      });
     });
   };
 
@@ -88,23 +91,27 @@ const PolicySandboxTab: React.FC<PolicySandboxTabProps> = ({
     setCallsInWindow(p.request.callsInWindow ?? 0);
     setEgressUrl(p.request.egressUrl ?? "");
     setSqlQuery(p.request.sqlQuery ?? "");
-    onEvaluateCall(p.request, locale === "vi" ? p.titleVi : p.titleEn);
+    startTransition(() => {
+      onEvaluateCall(p.request, locale === "vi" ? p.titleVi : p.titleEn);
+    });
   };
 
   const handleRunCustomEval = () => {
-    onEvaluateCall(
-      {
-        agentId: `agent-${reqRole}`,
-        role: reqRole,
-        toolName,
-        spendUsd,
-        sessionSpendUsedUsd: sessionUsedUsd,
-        callsInWindow,
-        egressUrl: egressUrl.trim() || undefined,
-        sqlQuery: sqlQuery.trim() || undefined,
-      },
-      `Custom ${reqRole}:${toolName}`
-    );
+    startTransition(() => {
+      onEvaluateCall(
+        {
+          agentId: `agent-${reqRole}`,
+          role: reqRole,
+          toolName,
+          spendUsd,
+          sessionSpendUsedUsd: sessionUsedUsd,
+          callsInWindow,
+          egressUrl: egressUrl.trim() || undefined,
+          sqlQuery: sqlQuery.trim() || undefined,
+        },
+        `Custom ${reqRole}:${toolName}`
+      );
+    });
   };
 
   return (
